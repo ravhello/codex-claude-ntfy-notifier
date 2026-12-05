@@ -11,14 +11,15 @@ When your local coding task finishes, the notifier publishes an alert to one
 ntfy topic. Subscribe to that topic on your phone, tablet or computer to see
 the alert wherever you need it.
 
-**[Play the browser demo](demo/)** ·
+**[Watch the HD demo](demo/#walkthrough)** · [Interactive replay](demo/#interactive) ·
 [Quick start](https://github.com/ravhello/codex-claude-ntfy-notifier#quick-start) ·
 [GitHub repository](https://github.com/ravhello/codex-claude-ntfy-notifier)
 
-![A task finishes in ChatGPT Codex or Claude Code and one shared ntfy topic reaches three subscribed device previews](assets/codex-ntfy-notifier-demo.gif)
+![A coding task finishes and the same ntfy alert appears on Android, iPad and Windows](assets/codex-ntfy-notifier-demo.gif)
 
-Play either illustrated completion flow, or open the delivery trace to see
-how the worker handles a temporary failure and a repeated event.
+Watch the notification arrive through the ntfy app on Android, iPhone or iPad
+and through ntfy in a Windows browser. The interactive replay shows how the
+worker handles a temporary failure and a repeated event.
 
 ## How it works
 

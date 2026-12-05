@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Documentation
 
+- Added an HD walkthrough and updated the README animation to show completion
+  alerts on Android, iPad and Windows.
 - Renamed the repository to `codex-claude-ntfy-notifier` and refreshed the
   showcase to explain alerts from ChatGPT Codex and Claude Code across
   subscribed phones, tablets and computers.

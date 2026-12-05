@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <meta name="description" content="See how a completed Codex or Claude Code task sends one alert through an ntfy topic.">
+  <meta name="description" content="Watch a completed Codex or Claude Code task send an ntfy alert to Android, iPad and Windows.">
   <title>Completion replay · Codex & Claude Code ntfy Notifier</title>
   <link rel="stylesheet" href="../assets/showcase.css">
   <script src="../assets/showcase.js" defer></script>
@@ -21,11 +21,19 @@
     <header class="intro">
       <p class="mode">Offline simulation</p>
       <h1>From a finished task to your devices</h1>
-      <p>Pick a host example and follow one completion alert through a shared ntfy topic. The device screens are illustrative previews.</p>
+      <p>Watch a completed coding task send the same ntfy alert to Android, iPad and Windows.</p>
     </header>
 
-    <section class="replay" aria-labelledby="replay-heading">
-      <h2 id="replay-heading" class="sr-only">Completion replay</h2>
+    <figure id="walkthrough" class="walkthrough">
+      <video controls playsinline preload="metadata" poster="../assets/social-preview.png" aria-label="Video walkthrough of a completed coding task and its ntfy alert">
+        <source src="../assets/codex-ntfy-notifier-demo.mp4" type="video/mp4">
+        <a href="../assets/codex-ntfy-notifier-demo.mp4">Open the HD video</a>
+      </video>
+      <figcaption>Illustrated device previews. Subscribe to the same topic with the <a href="https://docs.ntfy.sh/subscribe/phone/">ntfy app on Android, iPhone or iPad</a> and the <a href="https://docs.ntfy.sh/subscribe/web/">ntfy web app on Windows or another desktop</a>. Enable browser notifications to see desktop alerts.</figcaption>
+    </figure>
+
+    <section id="interactive" class="replay" aria-labelledby="replay-heading">
+      <h2 id="replay-heading" class="sr-only">Interactive completion replay</h2>
       <div class="modes" aria-label="Choose a replay" role="group">
         <button type="button" class="mode-button" data-source="codex" aria-pressed="true">ChatGPT Codex</button>
         <button type="button" class="mode-button" data-source="claude" aria-pressed="false">Claude Code</button>
@@ -62,6 +70,7 @@
     </section>
 
     <p class="trace-info">The <a href="../assets/showcase-replay.json">synthetic test trace</a> records the queued retry and suppression of the repeat completion.</p>
+    <p class="trace-info">The <a href="https://openai.com/brand/">OpenAI Blossom</a> belongs to OpenAI and identifies Codex in the video.</p>
   </main>
 </body>
 </html>
