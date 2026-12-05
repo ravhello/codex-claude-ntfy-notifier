@@ -207,4 +207,4 @@ The notifier observes local hook invocations, local Codex rollout files, and loc
 
 `--doctor`/`-Doctor` reports configuration state rather than secret values and is the preferred first diagnostic. Review hostnames and paths before sharing even sanitized output.
 
-Never attach raw files from `ntfy-state`, `ntfy-backups`, Codex sessions, Codex databases, shell environments, `hooks.json`, or private config to a public issue. Replace hostnames, usernames, paths, IDs, topics, and URLs in logs. Report vulnerabilities through [SECURITY.md](../SECURITY.md).
+Never attach raw files from `ntfy-state`, `ntfy-backups`, Codex sessions, Codex databases, shell environments, `hooks.json`, or private config to a public issue. Replace hostnames, usernames, paths, IDs, topics, and URLs in logs. Report vulnerabilities through [SECURITY.md](https://github.com/ravhello/codex-ntfy-notifier/blob/main/SECURITY.md).

@@ -355,4 +355,4 @@ For a public issue, provide only:
 - whether candidate, idle gate, outbox, worker, and server stages were reached;
 - sanitized log lines with topics, URLs, usernames, hostnames, paths, IDs, and content replaced.
 
-For a possible vulnerability or credential leak, use the private process in [SECURITY.md](../SECURITY.md).
+For a possible vulnerability or credential leak, use the private process in [SECURITY.md](https://github.com/ravhello/codex-ntfy-notifier/blob/main/SECURITY.md).
