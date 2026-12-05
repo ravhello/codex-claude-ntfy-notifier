@@ -24,7 +24,7 @@ tail -n 40 "$HOME/.codex/ntfy-state/notify.log"
 
 The doctor output does not print the topic or credentials. Check:
 
-- `version` is `2.5.2` or a newer compatible release;
+- `version` matches the installed release. Question alerts require `2.6.0` or later;
 - `topic_configured` is `true`;
 - `idle_detection_mode` is `strict` when intermediate notifications must never be sent;
 - `goal_aware` and `watch_rollouts` are `true`;
@@ -77,17 +77,17 @@ Then open Codex in that same environment, run `/hooks`, inspect the managed comm
 
 ### Claude Code on Windows
 
-Claude support is opt-in. Rerun the Windows installer with `-EnableClaudeCode`, then use `/hooks` inside Claude Code and verify managed groups for `Stop`, `StopFailure`, `UserPromptSubmit`, and `Notification`:
+Claude support is opt-in. Rerun the Windows installer with `-EnableClaudeCode`, then use `/hooks` inside Claude Code and verify the managed `Stop`, `StopFailure`, `UserPromptSubmit`, `PreToolUse` and `Notification` groups.
 
 ```powershell
 .\install.ps1 -NoWsl -EnableClaudeCode
 $settings = Get-Content "$HOME\.claude\settings.json" -Raw | ConvertFrom-Json
 $settings.hooks.PSObject.Properties |
-  Where-Object { $_.Name -in @('Stop','StopFailure','UserPromptSubmit','Notification') } |
+  Where-Object { $_.Name -in @('Stop','StopFailure','UserPromptSubmit','PreToolUse','Notification') } |
   Select-Object Name,Value
 ```
 
-The installer preserves unrelated Claude hooks. `Stop`, `StopFailure`, and `UserPromptSubmit` must show `async: false`; this preserves same-prompt lifecycle order and establishes the next prompt epoch before a fast `Stop`. Only the two managed `Notification` handlers are asynchronous. If `disableAllHooks` is `true`, Claude will not execute them. Claude Code 2.1.198 or newer is required for the complete hook set, including stable prompt identity and the `agent_completed` accelerator. The installer validates the newest executable for each detected `PATH`, Claude Desktop, VS Code, VS Code Insiders, and Cursor surface separately; one detected surface below the minimum blocks installation instead of being hidden by a newer one. The ordinary Claude Chat tab is not Claude Code and does not emit these lifecycle hooks.
+The installer preserves unrelated Claude hooks. `Stop`, `StopFailure` and `UserPromptSubmit` use `async: false` to preserve prompt order. The `PreToolUse` handler for `AskUserQuestion` and the `Notification` handlers for `idle_prompt`, `agent_completed` and `permission_prompt` use `async: true`. Check that `disableAllHooks` is off. Claude Code 2.1.198 or later is required for the full hook set. The installer checks the newest executable for each detected PATH, Claude Desktop, VS Code, VS Code Insiders and Cursor surface separately. The hooks run in Claude Code, including the Code tab in Claude Desktop.
 
 For a `Stop`, both `background_tasks` and `session_crons` must be present and empty. A missing registry, a non-empty registry, `SubagentStop`, or an `agent_id` is intentionally ignored. For `/goal`, the newest transcript `attachment.goal_status` must prove a transition from active to achieved/failed; active/not-met remains pending, while manual clear is discarded without a notification. `idle_prompt` and `agent_completed` are optional fallbacks only when their non-empty `prompt_id` matches the candidate. `StopFailure` is handled separately because API errors replace `Stop`.
 

@@ -1,86 +1,47 @@
 ---
 layout: default
 title: Codex ntfy Notifier
-description: Durable completion and question-attention notifications for local OpenAI Codex tasks and opt-in Claude Code on Windows.
+description: Durable phone alerts for local Codex tasks and opt-in Claude Code on Windows.
 ---
 
-![Codex ntfy Notifier](assets/hero.svg)
+# Get a phone alert when your coding task finishes
 
-# Know when your coding task is actually idle
+Codex ntfy Notifier checks that a local root task is idle, queues its alert on
+disk and retries temporary delivery failures.
 
-Codex ntfy Notifier sends an ntfy push after local lifecycle evidence
-indicates that a root Codex task has no more work. Intermediate turn signals are
-held behind an idle gate, while a durable outbox retries transient delivery
-failures.
+**[Play the browser demo](demo/)** ·
+[Quick start](https://github.com/ravhello/codex-ntfy-notifier#quick-start) ·
+[GitHub repository](https://github.com/ravhello/codex-ntfy-notifier)
 
-Version 2.6 also distinguishes genuine unanswered questions with one question
-icon and a separate high priority. It preserves the current chat name, does not
-forward question/answer text, and rechecks that an answer is still needed before
-each send. A question pause is not announced as a completed task.
+![A simulated Codex completion is held in the outbox and reaches a demo phone after a retry](assets/codex-ntfy-notifier-demo.gif)
 
-Version 2.5 also connects local Claude Code on Windows—including Claude
-Desktop's Code tab—through managed lifecycle hooks and a transcript-backed
-`/goal` finality gate, while reusing the same durable queue. A manual goal clear
-is discarded rather than announced as a completion.
+The demo uses synthetic task events and a simulated ntfy server. Watch an
+intermediate completion get skipped, then follow the final alert through a
+temporary failure and retry.
 
-[View the repository](https://github.com/ravhello/codex-ntfy-notifier) ·
-[Install the latest release](https://github.com/ravhello/codex-ntfy-notifier/releases/latest) ·
-[Quick start](https://github.com/ravhello/codex-ntfy-notifier#quick-start)
+## How it works
 
-## Built for real Codex setups
+The notifier waits for local lifecycle evidence, including the matching turn,
+any newer work, active goals and subagents. Confirmed completions enter a
+persistent outbox. Stable keys and local receipts deduplicate repeat signals
+while a worker retries temporary failures. The transport is at least once
+after idle confirmation.
 
-- Codex app, VS Code extension, and CLI
-- opt-in Claude Code on Windows (Desktop Code tab, CLI, and VS Code)
-- Windows, WSL2, native Linux, and Remote SSH hosts
-- concurrent tasks, automatic continuations, active goals, and delegated agents
-- temporary network failures, with a persistent outbox and capped retry backoff
-- compact notification titles and privacy-preserving defaults
+Unanswered root questions can generate a separate **Reply needed** alert.
+The worker checks that the question still needs an answer at each attempt.
+The default completion payload uses the project name, origin and a short
+thread identifier. Optional task content and paths require opt-in.
 
-Each installed environment needs access to its own local Codex lifecycle state.
-Pure cloud tasks that never mirror that state locally are not guaranteed. The
-delivery model is durable at-least-once after idle confirmation, not
-transactional exactly-once.
+## Install on your coding host
 
-## Quick start
+Use the Codex app, VS Code or CLI on Windows, WSL2, native Linux or a supported
+Remote SSH host. Enable Claude Code separately on Windows. The worker needs
+access to the coding agent's local lifecycle evidence.
 
-Windows with an optional Ubuntu WSL installation:
+[Installation and configuration](reference.html) ·
+[Latest release](https://github.com/ravhello/codex-ntfy-notifier/releases/latest) ·
+[Architecture](architecture.html) · [Privacy and security](security-and-privacy.html) ·
+[Troubleshooting](troubleshooting.html)
 
-```powershell
-git clone https://github.com/ravhello/codex-ntfy-notifier.git
-cd codex-ntfy-notifier
-.\install.ps1 -WslDistro Ubuntu
-```
-
-Add `-EnableClaudeCode` to that command to merge the Claude handlers without
-replacing existing user hooks.
-
-Native Linux:
-
-```sh
-git clone https://github.com/ravhello/codex-ntfy-notifier.git
-cd codex-ntfy-notifier
-CODEX_NTFY_TOPIC=$(python3 -c 'import getpass; print(getpass.getpass("Private ntfy topic: "))')
-export CODEX_NTFY_TOPIC
-./install-linux.sh
-unset CODEX_NTFY_TOPIC
-```
-
-Read the complete [installation and privacy guidance](https://github.com/ravhello/codex-ntfy-notifier#quick-start)
-before using a real topic. Newly installed Codex hooks require explicit review
-through `/hooks`.
-
-## How it stays quiet and reliable
-
-Completion signals become candidates rather than immediate notifications. The
-idle gate checks the matching turn, later work, goal state, active descendants,
-and a short quiet window. Eligible events then move atomically into a host-local
-outbox, where one worker retries transient failures and deduplicates stable
-thread-and-turn identities.
-
-[Architecture](architecture.md) ·
-[Privacy and security](security-and-privacy.md) ·
-[Troubleshooting](troubleshooting.md) ·
-[Contributing](https://github.com/ravhello/codex-ntfy-notifier/blob/main/CONTRIBUTING.md)
-
-> This is an unofficial community project. It is not affiliated with or
-> endorsed by OpenAI, Anthropic, or ntfy.
+Codex ntfy Notifier is an unofficial community project, independent of OpenAI,
+Anthropic and ntfy.

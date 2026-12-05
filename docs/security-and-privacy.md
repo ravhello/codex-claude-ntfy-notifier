@@ -1,6 +1,6 @@
 # Security and privacy
 
-Durable Codex ntfy notifier 2.5.2 is an unofficial local hook and worker that reads local Codex lifecycle metadata—and, when explicitly enabled on Windows, Claude Code completion metadata—and sends a small notification to a server selected by the operator. Treat its topic, authentication values, hook configuration, local agent state, notifier state, and backups as private data.
+Codex ntfy Notifier is an unofficial local hook and worker. It reads lifecycle metadata for Codex and opt-in Claude Code on Windows, then sends a compact completion or reply-needed alert to a server you select. Treat its topic, authentication values, hook configuration, local agent state, notifier state and backups as private data.
 
 ## Privacy defaults
 

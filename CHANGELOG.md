@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Documentation
+
+- Added an offline delivery replay and animated walkthrough. The replay shows a
+  completion queued on disk, a temporary HTTP failure, a successful retry and
+  suppression of a repeated signal by the local receipt.
+- Restructured the README around the demo and quick start, and moved advanced
+  setup, configuration and diagnostics to a dedicated reference.
+
 ## [2.6.0] - 2026-11-11
 
 ### Added

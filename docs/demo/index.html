@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="Follow a simulated Codex completion through a saved retry and one phone alert.">
+  <title>Completion replay · Codex ntfy Notifier</title>
+  <link rel="stylesheet" href="../assets/showcase.css">
+  <script src="../assets/showcase.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="wrap masthead-content">
+      <a class="wordmark" href="../">Codex ntfy Notifier</a>
+      <a href="https://github.com/ravhello/codex-ntfy-notifier">GitHub repository</a>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <header class="intro">
+      <p class="mode">Offline simulation</p>
+      <h1>From task completion to phone alert</h1>
+      <p>Follow a synthetic Codex task through the delivery queue, a temporary failure and a retry. The phone is a preview. This page sends no notifications.</p>
+    </header>
+
+    <section class="replay" aria-labelledby="replay-heading">
+      <h2 id="replay-heading" class="sr-only">Completion replay</h2>
+      <p id="replay-status" class="load-status" role="status">Loading the replay…</p>
+      <noscript><p class="load-status">Open the <a href="../assets/showcase-replay.json">synthetic trace</a> to inspect the recorded steps.</p></noscript>
+      <div id="replay-content" hidden>
+        <div class="readout">
+          <div>
+            <p class="event-label">Replay event</p>
+            <h2 id="step-title" class="step-title"></h2>
+          </div>
+          <p id="step-message" class="step-message"></p>
+        </div>
+        <div id="showcase-scene" class="showcase-scene"></div>
+
+        <p id="announcement" class="sr-only" aria-live="polite" aria-atomic="true"></p>
+        <div class="controls">
+          <div class="buttons" aria-label="Playback controls" role="group">
+            <button type="button" id="replay-prev">Previous</button>
+            <button type="button" id="replay-play" class="primary">Play replay</button>
+            <button type="button" id="replay-next">Next</button>
+          </div>
+          <div class="timeline">
+            <div class="timeline-meta">
+              <label for="replay-range">Replay step</label>
+              <output id="replay-count" for="replay-range"></output>
+            </div>
+            <input id="replay-range" type="range" min="0" value="0" step="1">
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <p class="trace-info">Playback is condensed. Elapsed times come from the <a href="../assets/showcase-replay.json">synthetic test trace</a>.</p>
+  </main>
+</body>
+</html>

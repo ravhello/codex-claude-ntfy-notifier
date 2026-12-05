@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "simulation": true,
+  "steps": [
+    {
+      "id": "working",
+      "title": "Task is working",
+      "message": "A newer turn is still running. The idle gate suppresses the intermediate completion.",
+      "elapsed_s": 0,
+      "queue_count": 0,
+      "send_attempts": 0,
+      "accepted_count": 0,
+      "last_http_status": null
+    },
+    {
+      "id": "queued",
+      "title": "Completion queued",
+      "message": "The final turn finishes and passes the idle check. The notifier saves it to the local outbox.",
+      "elapsed_s": 5,
+      "queue_count": 1,
+      "send_attempts": 0,
+      "accepted_count": 0,
+      "last_http_status": null
+    },
+    {
+      "id": "retry",
+      "title": "Retry scheduled",
+      "message": "The simulated transport returns HTTP 503. The completion remains in the outbox.",
+      "elapsed_s": 6,
+      "queue_count": 1,
+      "send_attempts": 1,
+      "accepted_count": 0,
+      "last_http_status": 503
+    },
+    {
+      "id": "delivered",
+      "title": "One completion accepted",
+      "message": "After reopening the outbox, the worker retries and the simulated transport accepts the completion.",
+      "elapsed_s": 9,
+      "queue_count": 0,
+      "send_attempts": 2,
+      "accepted_count": 1,
+      "last_http_status": 200
+    },
+    {
+      "id": "deduplicated",
+      "title": "Duplicate suppressed",
+      "message": "The same completion appears again. Its local sent receipt prevents another send attempt.",
+      "elapsed_s": 10,
+      "queue_count": 0,
+      "send_attempts": 2,
+      "accepted_count": 1,
+      "last_http_status": 200
+    }
+  ]
+}

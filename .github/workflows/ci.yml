@@ -59,8 +59,14 @@ jobs:
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
 
+      - name: Check browser demo syntax
+        run: node --check docs/assets/showcase.js
+
       - name: Check POSIX shell syntax
-        run: sh -n install-linux.sh install-remote-linux.sh src/notify-ntfy-wsl.sh
+        run: |
+          for script in install-linux.sh install-remote-linux.sh src/notify-ntfy-wsl.sh; do
+            sh -n "$script" || exit
+          done
 
       - name: Run ShellCheck
         run: shellcheck install-linux.sh install-remote-linux.sh src/notify-ntfy-wsl.sh

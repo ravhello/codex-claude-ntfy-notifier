@@ -1,6 +1,6 @@
 # Architecture
 
-This document describes the completion-detection and delivery model implemented by version 2.5.2. Durable Codex ntfy notifier is an unofficial community project; it is not an OpenAI, Anthropic, or ntfy component.
+This document describes how Codex ntfy Notifier detects idle tasks, delivers queued alerts and handles unanswered questions. Codex ntfy Notifier is an unofficial community project, independent of OpenAI, Anthropic and ntfy.
 
 ## Design goal
 

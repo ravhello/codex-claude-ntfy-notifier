@@ -10,7 +10,9 @@
 
 Notifiche push ntfy compatte e deduplicate quando una task root locale di OpenAI Codex è verificabilmente inattiva, con un avviso distinto quando una vera domanda richiede risposta, non a ogni normale risultato intermedio. Supporta anche Claude Code su Windows, inclusa la scheda Code di Claude Desktop, tramite hook lifecycle nativi opzionali.
 
-![Codex ntfy Notifier aspetta l'idle verificabile localmente prima di inviare una sola notifica di completamento compatta](docs/assets/hero.svg)
+**[Prova la demo interattiva](https://ravhello.github.io/codex-ntfy-notifier/demo/)**
+
+![Un completamento simulato resta in coda dopo un errore temporaneo e raggiunge il telefono al nuovo tentativo](docs/assets/codex-ntfy-notifier-demo.gif)
 
 > [!IMPORTANT]
 > Questo è un progetto community non ufficiale, non affiliato né approvato da OpenAI, Anthropic o ntfy.
