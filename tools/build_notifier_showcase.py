@@ -47,7 +47,8 @@ class FakeTransport:
         self.sequence_ids.append(body["sequence_id"])
         if not self.statuses:
             self.statuses.append(503)
-            raise HTTPError(SERVER, 503, "Simulated service interruption", {"Retry-After": "3"}, None)
+            with HTTPError(SERVER, 503, "Simulated service interruption", {"Retry-After": "3"}, None) as failure:
+                raise failure
         if self.statuses == [503]:
             self.statuses.append(200)
             response = SimpleNamespace(
