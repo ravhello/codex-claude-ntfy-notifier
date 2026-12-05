@@ -1,6 +1,6 @@
 # Alternatives and adjacent projects
 
-There are useful notification projects for Codex and other coding agents. Durable Codex ntfy notifier is not claimed to be the first or only solution. The best choice depends on whether the priority is true root-task idle detection, durable ntfy delivery, native desktop interaction, broad provider support, tmux integration, or a lightweight explicit workflow.
+There are useful notification projects for Codex and other coding agents. Codex & Claude Code ntfy Notifier is not claimed to be the first or only solution. The best choice depends on whether the priority is true root-task idle detection, durable ntfy delivery, native desktop interaction, broad provider support, tmux integration, or a lightweight explicit workflow.
 
 This comparison was reviewed for version 2.5.2 on 2026-07-18, including Claude Code on Windows and the compact notification patterns described below. Projects change; verify their current documentation, code, supported platforms, maintenance status, security model, and license before adoption. The descriptions below are orientation, not security reviews or feature guarantees.
 
@@ -40,7 +40,7 @@ The implementation in this repository combines those general lessons with its ex
 
 ## Where this repository is opinionated
 
-Codex ntfy Notifier is a strong fit when these properties are needed together:
+Codex & Claude Code ntfy Notifier is a strong fit when these properties are needed together:
 
 - ntfy is the primary delivery channel;
 - “done” means the **root task is locally verifiable as idle**, not merely that one turn emitted a final response;

@@ -9,7 +9,6 @@
     --muted: #becbd9;
     --accent: #85e1c4;
 }
-
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; line-height: 1.53; }
@@ -40,13 +39,22 @@ h1 { margin: 4px 0 0; font-size: clamp(2.07rem, 5vw, 3.8rem); line-height: 1.07;
     border-radius: 17px;
     overflow: hidden;
 }
+.modes {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 14px clamp(16px, 3vw, 29px);
+    border-bottom: 1px solid var(--line);
+}
+.mode-button { font-weight: 600; }
+.mode-button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
 .load-status { margin: 0; padding: 18px; color: var(--muted); }
 .readout {
     display: grid;
     grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr);
     align-items: end;
     gap: 13px 24px;
-    padding: 16px clamp(16px, 3vw, 29px) 10px;
+    padding: 14px clamp(16px, 3vw, 29px) 2px;
 }
 .readout p, .readout h2 { margin: 0; }
 .event-label { color: var(--muted); font-size: .83rem; }
@@ -86,5 +94,5 @@ button.primary { border-color: var(--accent); background: var(--accent); color: 
     .wrap { width: min(540px, calc(100% - 28px)); }
     .readout, .controls { grid-template-columns: 1fr; }
     .readout { gap: 6px; }
-    .masthead-content { font-size: .91rem; }
+    .masthead-content { font-size: .9rem; }
 }

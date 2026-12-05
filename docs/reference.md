@@ -1,18 +1,18 @@
 ---
 layout: default
 title: Installation and configuration reference
-description: Host setup, notifier settings, payload policy and diagnostics for Codex ntfy Notifier.
+description: Host setup, notifier settings, payload policy and diagnostics for Codex & Claude Code ntfy Notifier.
 ---
 
 # Installation and configuration reference
 
-Start with the [repository quick start](https://github.com/ravhello/codex-ntfy-notifier#quick-start).
+Start with the [repository quick start](https://github.com/ravhello/codex-claude-ntfy-notifier#quick-start).
 This page covers Windows, WSL, Linux and SSH installation details, then
 configuration, notification content and diagnostics.
 
 ## Windows and WSL installation details
 
-The [Windows/WSL quick start](https://github.com/ravhello/codex-ntfy-notifier#quick-start) prompts for the topic with hidden input on a fresh installation. The installer then:
+The [Windows/WSL quick start](https://github.com/ravhello/codex-claude-ntfy-notifier#quick-start) prompts for the topic with hidden input on a fresh installation. The installer then:
 
 1. creates `~/.codex/ntfy-config.json` with private ACLs;
 2. makes a timestamped rollback backup in `~/.codex/ntfy-backups`;
@@ -68,7 +68,7 @@ Each real host owns its own pending area, rollout cursor, outbox, and worker. Us
 
 ## Configuration
 
-The private configuration lives at `~/.codex/ntfy-config.json`. Start from [ntfy-config.example.json](https://github.com/ravhello/codex-ntfy-notifier/blob/main/ntfy-config.example.json) when configuring it manually.
+The private configuration lives at `~/.codex/ntfy-config.json`. Start from [ntfy-config.example.json](https://github.com/ravhello/codex-claude-ntfy-notifier/blob/main/ntfy-config.example.json) when configuring it manually.
 
 ### Questions needing your attention
 
@@ -183,7 +183,7 @@ Read [Security and privacy](security-and-privacy.md) before enabling message con
 
 ## Known limitations
 
-- Supported providers are OpenAI Codex and Claude Code, not third-party forks or ordinary browser chat tabs. Native macOS installation is being developed separately in [issue #9](https://github.com/ravhello/codex-ntfy-notifier/issues/9).
+- Supported providers are OpenAI Codex and Claude Code, not third-party forks or ordinary browser chat tabs. Native macOS installation is being developed separately in [issue #9](https://github.com/ravhello/codex-claude-ntfy-notifier/issues/9).
 - Modern hooks require explicit user review through `/hooks`. The installer never edits the trust store.
 - Claude support currently targets local Claude Code on Windows. The ordinary Claude Chat tab does not expose Claude Code hooks, user interrupts do not emit `Stop`, and hosted work without a local hook is outside the observation boundary.
 - Claude `/goal` finality relies on a memory-bounded reverse scan of Claude's local transcript `attachment.goal_status` records without loading the full transcript. That is an upstream local format and may require an adapter update if Claude changes it; missing or malformed active-goal evidence fails closed instead of sending an intermediate alert.

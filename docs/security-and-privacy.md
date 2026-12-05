@@ -1,6 +1,6 @@
 # Security and privacy
 
-Codex ntfy Notifier is an unofficial local hook and worker. It reads lifecycle metadata for Codex and opt-in Claude Code on Windows, then sends a compact completion or reply-needed alert to a server you select. Treat its topic, authentication values, hook configuration, local agent state, notifier state and backups as private data.
+Codex & Claude Code ntfy Notifier is an unofficial local hook and worker. It reads lifecycle metadata for Codex and opt-in Claude Code on Windows, then sends a compact completion or reply-needed alert to a server you select. Treat its topic, authentication values, hook configuration, local agent state, notifier state and backups as private data.
 
 ## Privacy defaults
 
@@ -207,4 +207,4 @@ The notifier observes local hook invocations, local Codex rollout files, and loc
 
 `--doctor`/`-Doctor` reports configuration state rather than secret values and is the preferred first diagnostic. Review hostnames and paths before sharing even sanitized output.
 
-Never attach raw files from `ntfy-state`, `ntfy-backups`, Codex sessions, Codex databases, shell environments, `hooks.json`, or private config to a public issue. Replace hostnames, usernames, paths, IDs, topics, and URLs in logs. Report vulnerabilities through [SECURITY.md](https://github.com/ravhello/codex-ntfy-notifier/blob/main/SECURITY.md).
+Never attach raw files from `ntfy-state`, `ntfy-backups`, Codex sessions, Codex databases, shell environments, `hooks.json`, or private config to a public issue. Replace hostnames, usernames, paths, IDs, topics, and URLs in logs. Report vulnerabilities through [SECURITY.md](https://github.com/ravhello/codex-claude-ntfy-notifier/blob/main/SECURITY.md).

@@ -1,18 +1,18 @@
-# Codex ntfy Notifier — notifiche di completamento idle-aware
+# Codex & Claude Code ntfy Notifier — notifiche di completamento idle-aware
 
-[![CI](https://github.com/ravhello/codex-ntfy-notifier/actions/workflows/ci.yml/badge.svg)](https://github.com/ravhello/codex-ntfy-notifier/actions/workflows/ci.yml)
-[![Ultima release](https://img.shields.io/github/v/release/ravhello/codex-ntfy-notifier?display_name=tag&sort=semver)](https://github.com/ravhello/codex-ntfy-notifier/releases/latest)
+[![CI](https://github.com/ravhello/codex-claude-ntfy-notifier/actions/workflows/ci.yml/badge.svg)](https://github.com/ravhello/codex-claude-ntfy-notifier/actions/workflows/ci.yml)
+[![Ultima release](https://img.shields.io/github/v/release/ravhello/codex-claude-ntfy-notifier?display_name=tag&sort=semver)](https://github.com/ravhello/codex-claude-ntfy-notifier/releases/latest)
 [![Licenza: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](https://www.python.org/)
 [![Windows PowerShell 5.1](https://img.shields.io/badge/Windows%20PowerShell-5.1-5391FE.svg)](https://learn.microsoft.com/powershell/)
 
 [English](README.md) · [Architettura](docs/architecture.md) · [Privacy e sicurezza](docs/security-and-privacy.md) · [Supporto](SUPPORT.md) · [Alternative](docs/alternatives.md)
 
-Notifiche push ntfy compatte e deduplicate quando una task root locale di OpenAI Codex è verificabilmente inattiva, con un avviso distinto quando una vera domanda richiede risposta, non a ogni normale risultato intermedio. Supporta anche Claude Code su Windows, inclusa la scheda Code di Claude Desktop, tramite hook lifecycle nativi opzionali.
+Ricevi sul telefono, sul tablet e sul computer un avviso ntfy quando un task di **ChatGPT Codex** o **Claude Code** termina. Iscrivi i dispositivi allo stesso topic. Il notifier verifica il completamento, conserva la notifica su disco e ritenta la consegna se serve. Il supporto per Claude Code, inclusa la scheda Code di Claude Desktop, si abilita su Windows.
 
-**[Prova la demo interattiva](https://ravhello.github.io/codex-ntfy-notifier/demo/)**
+**[Prova la demo interattiva](https://ravhello.github.io/codex-claude-ntfy-notifier/demo/)**
 
-![Un completamento simulato resta in coda dopo un errore temporaneo e raggiunge il telefono al nuovo tentativo](docs/assets/codex-ntfy-notifier-demo.gif)
+![Un task termina in ChatGPT Codex o Claude Code e lo stesso avviso ntfy compare su telefono, tablet e computer iscritti](docs/assets/codex-ntfy-notifier-demo.gif)
 
 > [!IMPORTANT]
 > Questo è un progetto community non ufficiale, non affiliato né approvato da OpenAI, Anthropic o ntfy.
@@ -36,8 +36,8 @@ Prima di installare, [sottoscrivere con un client ntfy](https://docs.ntfy.sh/sub
 Aprire PowerShell:
 
 ```powershell
-git clone https://github.com/ravhello/codex-ntfy-notifier.git
-cd codex-ntfy-notifier
+git clone https://github.com/ravhello/codex-claude-ntfy-notifier.git
+cd codex-claude-ntfy-notifier
 .\install.ps1 -WslDistro Ubuntu
 ```
 
@@ -54,8 +54,8 @@ L'installer unisce atomicamente in `~/.claude/settings.json` `Stop`/`StopFailure
 ### 1b. Installazione su Linux nativo
 
 ```sh
-git clone https://github.com/ravhello/codex-ntfy-notifier.git
-cd codex-ntfy-notifier
+git clone https://github.com/ravhello/codex-claude-ntfy-notifier.git
+cd codex-claude-ntfy-notifier
 CODEX_NTFY_TOPIC=$(python3 -c 'import getpass; print(getpass.getpass("Topic ntfy privato: "))')
 export CODEX_NTFY_TOPIC
 ./install-linux.sh
@@ -96,7 +96,7 @@ Linux o WSL:
 python3 ~/.codex/notify-ntfy.py --test
 ```
 
-> Se risolve un problema reale nel tuo flusso di lavoro, puoi [lasciare una stella alla repository](https://github.com/ravhello/codex-ntfy-notifier).
+> Se risolve un problema reale nel tuo flusso di lavoro, puoi [lasciare una stella alla repository](https://github.com/ravhello/codex-claude-ntfy-notifier).
 
 ## Perché esiste
 
@@ -312,7 +312,7 @@ Non cancellare `pending/` o `outbox/` durante un problema normale. Consultare [R
 
 ## Limiti noti
 
-- I provider supportati sono OpenAI Codex e Claude Code, non fork di terze parti o normali schede chat nel browser. L'installazione nativa macOS è coordinata separatamente nell'[issue #9](https://github.com/ravhello/codex-ntfy-notifier/issues/9).
+- I provider supportati sono OpenAI Codex e Claude Code, non fork di terze parti o normali schede chat nel browser. L'installazione nativa macOS è coordinata separatamente nell'[issue #9](https://github.com/ravhello/codex-claude-ntfy-notifier/issues/9).
 - Gli hook moderni richiedono approvazione esplicita tramite `/hooks`.
 - Il supporto Claude riguarda attualmente Claude Code locale su Windows. La normale scheda Chat di Claude non espone gli hook Code, un'interruzione manuale non emette `Stop` e il lavoro hosted senza hook locale non è osservabile.
 - La finalità di Claude `/goal` dipende da una scansione inversa a memoria limitata dei record locali `attachment.goal_status`, senza caricare l'intero transcript. È un formato upstream che può richiedere un adattamento se Claude lo cambia; prove mancanti o malformate per un goal attivo fanno fail-closed invece di inviare un risultato intermedio.
