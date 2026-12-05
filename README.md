@@ -9,14 +9,15 @@ every phone, tablet or computer subscribed to your ntfy topic. The notifier
 uses local evidence to confirm the task is idle, then publishes through a
 persistent queue. Claude Code support is opt-in on Windows.
 
-**[Play the browser demo](https://ravhello.github.io/codex-claude-ntfy-notifier/demo/)** · [Quick start](#quick-start) · [Latest release](https://github.com/ravhello/codex-claude-ntfy-notifier/releases/latest) · [Italiano](README.it.md)
+**[Watch the HD demo](https://ravhello.github.io/codex-claude-ntfy-notifier/demo/#walkthrough)** · [Interactive replay](https://ravhello.github.io/codex-claude-ntfy-notifier/demo/#interactive) · [Quick start](#quick-start) · [Latest release](https://github.com/ravhello/codex-claude-ntfy-notifier/releases/latest) · [Italiano](README.it.md)
 
-![A task finishes in ChatGPT Codex or Claude Code. The same ntfy alert appears on a subscribed phone, tablet and computer](docs/assets/codex-ntfy-notifier-demo.gif)
+![A coding task finishes in ChatGPT Codex or Claude Code. The same ntfy completion alert appears on Android, iPad and Windows](docs/assets/codex-ntfy-notifier-demo.gif)
 
-The animation illustrates the path from the coding agent through one shared
-ntfy topic to subscribed devices. The browser demo also includes a synthetic
-trace from the notifier's idle check and delivery worker, with a temporary
-failure, retry and suppressed duplicate.
+The video illustrates how one completion alert reaches Android and iPhone or
+iPad through the ntfy app, and Windows through the ntfy web app. Each device
+subscribes to the same topic. The interactive replay includes a synthetic trace
+from the notifier's idle check and delivery worker with a retry and a suppressed
+duplicate.
 
 ## What it does
 
@@ -35,8 +36,8 @@ This is an unofficial community project, independent of OpenAI, Anthropic and nt
 
 Choose a private or [access-controlled ntfy topic](https://docs.ntfy.sh/config/#access-control).
 Subscribe to that same topic on each device where you want alerts. Use the
-[phone or tablet app](https://docs.ntfy.sh/subscribe/phone/) or the
-[web app on your computer](https://docs.ntfy.sh/subscribe/web/).
+[ntfy app on Android, iPhone or iPad](https://docs.ntfy.sh/subscribe/phone/) or a
+[supported desktop browser on Windows or another computer](https://docs.ntfy.sh/subscribe/web/).
 Install the notifier on the host that runs the coding agent. Python 3.10+ is
 required on native Linux.
 

@@ -10,9 +10,9 @@
 
 Ricevi sul telefono, sul tablet e sul computer un avviso ntfy quando un task di **ChatGPT Codex** o **Claude Code** termina. Iscrivi i dispositivi allo stesso topic. Il notifier verifica il completamento, conserva la notifica su disco e ritenta la consegna se serve. Il supporto per Claude Code, inclusa la scheda Code di Claude Desktop, si abilita su Windows.
 
-**[Prova la demo interattiva](https://ravhello.github.io/codex-claude-ntfy-notifier/demo/)**
+**[Guarda il video in HD](https://ravhello.github.io/codex-claude-ntfy-notifier/demo/#walkthrough)** · [Prova la demo interattiva](https://ravhello.github.io/codex-claude-ntfy-notifier/demo/#interactive)
 
-![Un task termina in ChatGPT Codex o Claude Code e lo stesso avviso ntfy compare su telefono, tablet e computer iscritti](docs/assets/codex-ntfy-notifier-demo.gif)
+![Un task termina in ChatGPT Codex o Claude Code. Lo stesso avviso ntfy compare su Android, iPad e Windows](docs/assets/codex-ntfy-notifier-demo.gif)
 
 > [!IMPORTANT]
 > Questo è un progetto community non ufficiale, non affiliato né approvato da OpenAI, Anthropic o ntfy.

@@ -33,6 +33,17 @@ main { padding-block: clamp(24px, 5vw, 56px) 28px; }
 .intro .mode { margin: 0; color: var(--accent); font-size: .86rem; font-weight: 690; }
 h1 { margin: 4px 0 0; font-size: clamp(2.07rem, 5vw, 3.8rem); line-height: 1.07; letter-spacing: -.05em; text-wrap: balance; }
 
+.walkthrough { margin: 0 0 26px; }
+.walkthrough video {
+    display: block;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    border: 1px solid var(--line);
+    border-radius: 17px;
+    background: var(--canvas);
+}
+.walkthrough figcaption { margin-top: 9px; color: var(--muted); font-size: .9rem; }
+
 .replay {
     background: var(--panel);
     border: 1px solid var(--line);
