@@ -1,23 +1,24 @@
 ---
 layout: default
-title: Codex ntfy Notifier
-description: Durable phone alerts for local Codex tasks and opt-in Claude Code on Windows.
+title: "Codex & Claude Code ntfy Notifier"
+description: Completion and reply-needed alerts from ChatGPT Codex and Claude Code to subscribed ntfy devices.
+image: /assets/social-preview.png
 ---
 
-# Get a phone alert when your coding task finishes
+# Follow ChatGPT Codex and Claude Code from any subscribed device
 
-Codex ntfy Notifier checks that a local root task is idle, queues its alert on
-disk and retries temporary delivery failures.
+When your local coding task finishes, the notifier publishes an alert to one
+ntfy topic. Subscribe to that topic on your phone, tablet or computer to see
+the alert wherever you need it.
 
 **[Play the browser demo](demo/)** ·
-[Quick start](https://github.com/ravhello/codex-ntfy-notifier#quick-start) ·
-[GitHub repository](https://github.com/ravhello/codex-ntfy-notifier)
+[Quick start](https://github.com/ravhello/codex-claude-ntfy-notifier#quick-start) ·
+[GitHub repository](https://github.com/ravhello/codex-claude-ntfy-notifier)
 
-![A simulated Codex completion is held in the outbox and reaches a demo phone after a retry](assets/codex-ntfy-notifier-demo.gif)
+![A task finishes in ChatGPT Codex or Claude Code and one shared ntfy topic reaches three subscribed device previews](assets/codex-ntfy-notifier-demo.gif)
 
-The demo uses synthetic task events and a simulated ntfy server. Watch an
-intermediate completion get skipped, then follow the final alert through a
-temporary failure and retry.
+Play either illustrated completion flow, or open the delivery trace to see
+how the worker handles a temporary failure and a repeated event.
 
 ## How it works
 
@@ -34,14 +35,15 @@ thread identifier. Optional task content and paths require opt-in.
 
 ## Install on your coding host
 
-Use the Codex app, VS Code or CLI on Windows, WSL2, native Linux or a supported
-Remote SSH host. Enable Claude Code separately on Windows. The worker needs
-access to the coding agent's local lifecycle evidence.
+Use ChatGPT Codex with the app, VS Code or CLI on Windows, WSL2, native Linux
+or a supported Remote SSH host. Enable Claude Code on Windows, including the
+Code tab in Claude Desktop. The worker reads lifecycle evidence on the host
+where the agent runs.
 
 [Installation and configuration](reference.html) ·
-[Latest release](https://github.com/ravhello/codex-ntfy-notifier/releases/latest) ·
+[Latest release](https://github.com/ravhello/codex-claude-ntfy-notifier/releases/latest) ·
 [Architecture](architecture.html) · [Privacy and security](security-and-privacy.html) ·
 [Troubleshooting](troubleshooting.html)
 
-Codex ntfy Notifier is an unofficial community project, independent of OpenAI,
+Codex & Claude Code ntfy Notifier is an unofficial community project, independent of OpenAI,
 Anthropic and ntfy.

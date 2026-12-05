@@ -1,6 +1,6 @@
 # Security policy
 
-Durable Codex ntfy notifier processes private local metadata and may hold reusable ntfy credentials. Please report vulnerabilities privately and avoid exposing affected users while a fix is prepared.
+Codex & Claude Code ntfy Notifier processes private local metadata and may hold reusable ntfy credentials. Please report vulnerabilities privately and avoid exposing affected users while a fix is prepared.
 
 This is an unofficial community project. Security problems in OpenAI Codex, Anthropic Claude Code, ntfy, Python, PowerShell, Windows, systemd, OpenSSH, VS Code, or an operating system should normally be reported to the relevant upstream project.
 
@@ -18,7 +18,7 @@ Only the latest patch release receives security updates. A report may lead to a 
 
 Use GitHub's private vulnerability reporting form:
 
-[Report a vulnerability privately](https://github.com/ravhello/codex-ntfy-notifier/security/advisories/new)
+[Report a vulnerability privately](https://github.com/ravhello/codex-claude-ntfy-notifier/security/advisories/new)
 
 If GitHub does not show a private reporting form, do **not** put technical details, proof of concept, credentials, topics, hostnames, or affected files in a public issue. Open a minimal issue asking the maintainer to enable/provide a private security channel, without describing the vulnerability.
 

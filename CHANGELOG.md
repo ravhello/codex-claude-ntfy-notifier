@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Documentation
 
+- Renamed the repository to `codex-claude-ntfy-notifier` and refreshed the
+  showcase to explain alerts from ChatGPT Codex and Claude Code across
+  subscribed phones, tablets and computers.
 - Added an offline delivery replay and animated walkthrough. The replay shows a
   completion queued on disk, a temporary HTTP failure, a successful retry and
   suppression of a repeated signal by the local receipt.
@@ -75,7 +78,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Scope
 
 - Supported providers remain OpenAI Codex and opt-in Claude Code on Windows. The unmerged experimental third-provider expansion is not part of this release.
-- Native macOS support is being coordinated separately in [issue #9](https://github.com/ravhello/codex-ntfy-notifier/issues/9); it is not claimed as available in this release.
+- Native macOS support is being coordinated separately in [issue #9](https://github.com/ravhello/codex-claude-ntfy-notifier/issues/9); it is not claimed as available in this release.
 
 ## [2.5.2] - 2026-07-18
 
@@ -292,15 +295,18 @@ Initial public release. Earlier iterations were private and are not supported pu
 - Extremely large Windows hook payloads may fail before the notifier process is launched.
 - Subagent classification depends partly on local Codex rollout metadata and fails open after its grace period.
 
-[Unreleased]: https://github.com/ravhello/codex-ntfy-notifier/compare/v2.5.5...HEAD
-[2.5.5]: https://github.com/ravhello/codex-ntfy-notifier/releases/tag/v2.5.5
-[2.5.4]: https://github.com/ravhello/codex-ntfy-notifier/releases/tag/v2.5.4
-[2.5.3]: https://github.com/ravhello/codex-ntfy-notifier/releases/tag/v2.5.3
-[2.5.2]: https://github.com/ravhello/codex-ntfy-notifier/releases/tag/v2.5.2
-[2.5.1]: https://github.com/ravhello/codex-ntfy-notifier/releases/tag/v2.5.1
-[2.5.0]: https://github.com/ravhello/codex-ntfy-notifier/releases/tag/v2.5.0
-[2.4.3]: https://github.com/ravhello/codex-ntfy-notifier/releases/tag/v2.4.3
-[2.4.2]: https://github.com/ravhello/codex-ntfy-notifier/releases/tag/v2.4.2
-[2.4.1]: https://github.com/ravhello/codex-ntfy-notifier/releases/tag/v2.4.1
-[2.4.0]: https://github.com/ravhello/codex-ntfy-notifier/releases/tag/v2.4.0
-[2.3.0]: https://github.com/ravhello/codex-ntfy-notifier/releases/tag/v2.3.0
+[Unreleased]: https://github.com/ravhello/codex-claude-ntfy-notifier/compare/v2.6.0...HEAD
+[2.6.0]: https://github.com/ravhello/codex-claude-ntfy-notifier/releases/tag/v2.6.0
+[2.5.7]: https://github.com/ravhello/codex-claude-ntfy-notifier/releases/tag/v2.5.7
+[2.5.6]: https://github.com/ravhello/codex-claude-ntfy-notifier/releases/tag/v2.5.6
+[2.5.5]: https://github.com/ravhello/codex-claude-ntfy-notifier/releases/tag/v2.5.5
+[2.5.4]: https://github.com/ravhello/codex-claude-ntfy-notifier/releases/tag/v2.5.4
+[2.5.3]: https://github.com/ravhello/codex-claude-ntfy-notifier/releases/tag/v2.5.3
+[2.5.2]: https://github.com/ravhello/codex-claude-ntfy-notifier/releases/tag/v2.5.2
+[2.5.1]: https://github.com/ravhello/codex-claude-ntfy-notifier/releases/tag/v2.5.1
+[2.5.0]: https://github.com/ravhello/codex-claude-ntfy-notifier/releases/tag/v2.5.0
+[2.4.3]: https://github.com/ravhello/codex-claude-ntfy-notifier/releases/tag/v2.4.3
+[2.4.2]: https://github.com/ravhello/codex-claude-ntfy-notifier/releases/tag/v2.4.2
+[2.4.1]: https://github.com/ravhello/codex-claude-ntfy-notifier/releases/tag/v2.4.1
+[2.4.0]: https://github.com/ravhello/codex-claude-ntfy-notifier/releases/tag/v2.4.0
+[2.3.0]: https://github.com/ravhello/codex-claude-ntfy-notifier/releases/tag/v2.3.0

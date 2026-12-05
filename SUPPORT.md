@@ -5,15 +5,15 @@ basis through GitHub; there is no service-level agreement.
 
 ## Get help
 
-1. Upgrade to the [latest release](https://github.com/ravhello/codex-ntfy-notifier/releases/latest).
+1. Upgrade to the [latest release](https://github.com/ravhello/codex-claude-ntfy-notifier/releases/latest).
 2. Run the notifier's doctor command and review the
    [troubleshooting guide](docs/troubleshooting.md).
-3. Search [existing issues](https://github.com/ravhello/codex-ntfy-notifier/issues)
+3. Search [existing issues](https://github.com/ravhello/codex-claude-ntfy-notifier/issues)
    for the same environment and symptom.
 4. If the problem remains, open a
-   [sanitized bug report](https://github.com/ravhello/codex-ntfy-notifier/issues/new?template=bug_report.yml).
+   [sanitized bug report](https://github.com/ravhello/codex-claude-ntfy-notifier/issues/new?template=bug_report.yml).
    Use the
-   [feature request form](https://github.com/ravhello/codex-ntfy-notifier/issues/new?template=feature_request.yml)
+   [feature request form](https://github.com/ravhello/codex-claude-ntfy-notifier/issues/new?template=feature_request.yml)
    for a proposed capability instead.
 
 A useful report identifies the notifier version, operating system, Python or
@@ -41,7 +41,7 @@ identify a person or system.
 
 Do not open a public issue for a vulnerability, credential exposure, permission
 bypass, or secret leak. Follow the [security policy](SECURITY.md) and use the
-[private vulnerability reporting form](https://github.com/ravhello/codex-ntfy-notifier/security/advisories/new).
+[private vulnerability reporting form](https://github.com/ravhello/codex-claude-ntfy-notifier/security/advisories/new).
 Rotate a possibly exposed credential immediately.
 
 ## Supported versions
@@ -55,7 +55,7 @@ Only the latest patch release receives fixes. The current support line is:
 | Private or modified builds | Reproduce on the latest published release when possible |
 
 Release availability and security support can change. Check the
-[release list](https://github.com/ravhello/codex-ntfy-notifier/releases) and
+[release list](https://github.com/ravhello/codex-claude-ntfy-notifier/releases) and
 [security policy](SECURITY.md) before reporting a problem.
 
 Upstream problems in Codex, Claude Code, ntfy, VS Code, Python, PowerShell, SSH, WSL, systemd,

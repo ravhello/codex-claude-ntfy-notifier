@@ -1,8 +1,8 @@
-title: Codex ntfy Notifier
-description: Idle-only, durable ntfy notifications for local OpenAI Codex tasks and opt-in Claude Code on Windows.
+title: "Codex & Claude Code ntfy Notifier"
+description: Completion alerts from ChatGPT Codex and Claude Code to subscribed phones, tablets and computers through ntfy.
 theme: jekyll-theme-cayman
 show_downloads: false
 url: https://ravhello.github.io
-baseurl: /codex-ntfy-notifier
-repository: ravhello/codex-ntfy-notifier
+baseurl: /codex-claude-ntfy-notifier
+repository: ravhello/codex-claude-ntfy-notifier
 lang: en

@@ -1,6 +1,6 @@
 # Contributing
 
-Thank you for helping improve Codex ntfy Notifier. This is an unofficial community project and is not affiliated with OpenAI, Anthropic, or ntfy.
+Thank you for helping improve Codex & Claude Code ntfy Notifier. This is an unofficial community project and is not affiliated with OpenAI, Anthropic, or ntfy.
 
 Contributions are welcome for idle detection, delivery reliability, platform compatibility, privacy, security, tests, and documentation. Keep changes focused on notifying when a supported root coding-agent task has no more work rather than turning the repository into a general notification framework.
 
@@ -46,8 +46,8 @@ PowerShell changes must remain compatible with Windows PowerShell 5.1. Do not in
 Fork the repository, then clone your fork and create a focused branch:
 
 ```sh
-git clone https://github.com/YOUR-USER/codex-ntfy-notifier.git
-cd codex-ntfy-notifier
+git clone https://github.com/YOUR-USER/codex-claude-ntfy-notifier.git
+cd codex-claude-ntfy-notifier
 git switch -c fix/short-description
 ```
 
@@ -60,7 +60,11 @@ The unit suite uses an in-process HTTP server and must not contact a real ntfy s
 ```sh
 python3 -m unittest discover -s tests -v
 python3 -m py_compile src/notify-ntfy.py src/install-remote-linux-target.py tests/test_notifiers.py
+python3 tools/check_docs_links.py
 ```
+
+The link check validates repository paths and section anchors locally.
+It skips external URLs so transient network failures cannot block a pull request.
 
 Validate shell syntax and lint where available:
 

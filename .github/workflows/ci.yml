@@ -59,8 +59,11 @@ jobs:
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
 
-      - name: Check browser demo syntax
-        run: node --check docs/assets/showcase.js
+      - name: Check browser demo
+        run: node --test tests/test_showcase.cjs
+
+      - name: Check documentation links
+        run: python tools/check_docs_links.py
 
       - name: Check POSIX shell syntax
         run: |

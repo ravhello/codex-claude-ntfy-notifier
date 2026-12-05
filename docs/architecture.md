@@ -1,6 +1,6 @@
 # Architecture
 
-This document describes how Codex ntfy Notifier detects idle tasks, delivers queued alerts and handles unanswered questions. Codex ntfy Notifier is an unofficial community project, independent of OpenAI, Anthropic and ntfy.
+This document describes how Codex & Claude Code ntfy Notifier detects idle tasks, delivers queued alerts and handles unanswered questions. Codex & Claude Code ntfy Notifier is an unofficial community project, independent of OpenAI, Anthropic and ntfy.
 
 ## Design goal
 

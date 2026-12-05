@@ -4,34 +4,39 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <meta name="description" content="Follow a simulated Codex completion through a saved retry and one phone alert.">
-  <title>Completion replay · Codex ntfy Notifier</title>
+  <meta name="description" content="See how a completed Codex or Claude Code task sends one alert through an ntfy topic.">
+  <title>Completion replay · Codex & Claude Code ntfy Notifier</title>
   <link rel="stylesheet" href="../assets/showcase.css">
   <script src="../assets/showcase.js" defer></script>
 </head>
 <body>
   <header class="masthead">
     <div class="wrap masthead-content">
-      <a class="wordmark" href="../">Codex ntfy Notifier</a>
-      <a href="https://github.com/ravhello/codex-ntfy-notifier">GitHub repository</a>
+      <a class="wordmark" href="../">Codex &amp; Claude Code ntfy Notifier</a>
+      <a href="https://github.com/ravhello/codex-claude-ntfy-notifier">GitHub repository</a>
     </div>
   </header>
 
   <main class="wrap">
     <header class="intro">
       <p class="mode">Offline simulation</p>
-      <h1>From task completion to phone alert</h1>
-      <p>Follow a synthetic Codex task through the delivery queue, a temporary failure and a retry. The phone is a preview. This page sends no notifications.</p>
+      <h1>From a finished task to your devices</h1>
+      <p>Pick a host example and follow one completion alert through a shared ntfy topic. The device screens are illustrative previews.</p>
     </header>
 
     <section class="replay" aria-labelledby="replay-heading">
       <h2 id="replay-heading" class="sr-only">Completion replay</h2>
-      <p id="replay-status" class="load-status" role="status">Loading the replay…</p>
+      <div class="modes" aria-label="Choose a replay" role="group">
+        <button type="button" class="mode-button" data-source="codex" aria-pressed="true">ChatGPT Codex</button>
+        <button type="button" class="mode-button" data-source="claude" aria-pressed="false">Claude Code</button>
+        <button type="button" class="mode-button" data-source="trace" aria-pressed="false">Retry and duplicate trace</button>
+      </div>
+      <p id="replay-status" class="load-status" role="status" hidden></p>
       <noscript><p class="load-status">Open the <a href="../assets/showcase-replay.json">synthetic trace</a> to inspect the recorded steps.</p></noscript>
       <div id="replay-content" hidden>
         <div class="readout">
           <div>
-            <p class="event-label">Replay event</p>
+            <p class="event-label" id="event-kind">Replay event</p>
             <h2 id="step-title" class="step-title"></h2>
           </div>
           <p id="step-message" class="step-message"></p>
@@ -56,7 +61,7 @@
       </div>
     </section>
 
-    <p class="trace-info">Playback is condensed. Elapsed times come from the <a href="../assets/showcase-replay.json">synthetic test trace</a>.</p>
+    <p class="trace-info">The <a href="../assets/showcase-replay.json">synthetic test trace</a> records the queued retry and suppression of the repeat completion.</p>
   </main>
 </body>
 </html>

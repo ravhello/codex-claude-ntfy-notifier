@@ -1,6 +1,6 @@
 # Release process
 
-This checklist is for maintainers publishing Durable Codex ntfy notifier. Public releases use Semantic Versioning and must be reproducible from a clean Git tag.
+This checklist is for maintainers publishing Codex & Claude Code ntfy Notifier. Public releases use Semantic Versioning and must be reproducible from a clean Git tag.
 
 ## Version policy
 
@@ -124,7 +124,7 @@ git switch main
 git pull --ff-only origin main
 test -z "$(git status --porcelain)"
 version=$(tr -d '\r\n' < VERSION)
-git tag -a "v$version" -m "codex-ntfy-notifier v$version"
+git tag -a "v$version" -m "codex-claude-ntfy-notifier v$version"
 git show --stat "v$version"
 git push origin "v$version"
 ```
@@ -155,7 +155,7 @@ From a clean directory or disposable VM:
 
 ```sh
 git clone --branch "v$(tr -d '\r\n' < VERSION)" --depth 1 \
-  https://github.com/ravhello/codex-ntfy-notifier.git clean-release-check
+  https://github.com/ravhello/codex-claude-ntfy-notifier.git clean-release-check
 ```
 
 Verify:
