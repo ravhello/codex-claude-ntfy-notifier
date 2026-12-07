@@ -28,12 +28,18 @@ portfolio_home: true
 
 <section class="project-wrap project-section" aria-labelledby="how-it-works">
   <h2 id="how-it-works">How it works</h2>
-  <div class="project-facts">
-    <article><h3>Confirm completion</h3><p>The worker waits for the matching turn, newer work, active goals and subagents before queuing a completion alert.</p></article>
-    <article><h3>Retry from the outbox</h3><p>Persistent delivery retries temporary failures. Stable keys and local receipts deduplicate repeat signals. Transport is at least once after idle confirmation.</p></article>
-    <article><h3>Ask for a reply</h3><p>An unanswered root question can send a separate alert. The worker checks that it still needs a reply before each attempt.</p></article>
+  <div class="notifier-proof">
+    <figure class="notifier-diagram">
+      <a href="assets/hero.svg"><img src="assets/hero.svg" width="1280" height="640" loading="lazy" decoding="async" alt="ChatGPT Codex and Claude Code send events through one shared ntfy topic to a phone, tablet and desktop"></a>
+      <figcaption>One topic delivers a task alert to all subscribed devices. <a href="demo/#interactive">Replay a retry and duplicate event</a></figcaption>
+    </figure>
+    <div class="project-facts">
+      <article><h3>Confirm completion</h3><p>The worker waits for the matching turn, newer work, active goals and subagents before queuing a completion alert.</p></article>
+      <article><h3>Retry from the outbox</h3><p>Persistent delivery retries temporary failures. Stable keys and local receipts deduplicate repeat signals. Transport is at least once after idle confirmation.</p></article>
+      <article><h3>Ask for a reply</h3><p>An unanswered root question can send a separate alert. The worker checks that it still needs a reply before each attempt.</p></article>
+    </div>
   </div>
-  <p class="project-detail"><a href="demo/#walkthrough">Watch the HD walkthrough</a> · <a href="demo/#interactive">Inspect retry and deduplication</a></p>
+  <p class="project-detail"><a href="demo/#walkthrough">Watch the HD walkthrough</a></p>
 </section>
 
 <section class="project-wrap project-section" aria-labelledby="install-on-your-coding-host">

@@ -42,8 +42,16 @@ body.portfolio-page {
 .project-document table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; }
 .project-document :is(th,td) { padding: .48rem .7rem; border: 1px solid var(--portfolio-line, #d9e0d5); text-align: left; }
 .project-document code { font-size: .88em; }
+.notifier-proof { display: grid; grid-template-columns: minmax(0, 1.28fr) minmax(0, .72fr); align-items: start; gap: 1.1rem 1.5rem; margin-top: 1rem; }
+.notifier-proof .project-facts { grid-template-columns: minmax(0, 1fr); margin: 0; }
+.notifier-diagram { margin: 0; padding: .6rem; border: 1px solid var(--portfolio-line, #d9e0d5); border-radius: .82rem; background: var(--portfolio-surface, #fffef9); }
+.notifier-diagram > a { display: block; }
+.notifier-diagram img { display: block; width: 100%; height: auto; border-radius: .5rem; }
+.notifier-diagram figcaption { margin: .55rem .24rem .12rem; color: var(--portfolio-muted, #526258); font-size: .88rem; }
+.notifier-diagram figcaption a { color: var(--portfolio-green, #285a42); }
 @media (max-width: 760px) {
   .project-wrap { width: min(1120px, calc(100% - 32px)); }
   .project-hero-grid { grid-template-columns: minmax(0, 1fr); align-items: start; }
   .project-facts { grid-template-columns: 1fr; }
+  .notifier-proof { grid-template-columns: minmax(0, 1fr); }
 }
