@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="{{ page.lang | default: site.lang | default: 'en' }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  {% seo %}
+  <link rel="stylesheet" href="{{ '/assets/project-portfolio.css' | relative_url }}">
+  <link rel="stylesheet" href="/assets/portfolio/v1.css">
+</head>
+<body class="portfolio-page notifier-portfolio">
+  <a class="project-skip" href="#content">Skip to content</a>
+  <header class="portfolio-bar"><div class="portfolio-bar-inner">
+  <a class="portfolio-brand" href="/"><span class="portfolio-wordmark" aria-hidden="true">RR</span><span>Riccardo Ravello</span></a>
+  <nav class="portfolio-nav" aria-label="Portfolio"><a href="/#projects">Projects</a><a href="https://github.com/ravhello/codex-claude-ntfy-notifier">GitHub <span aria-hidden="true">↗</span></a></nav>
+</div></header>
+  {% if page.portfolio_home %}
+  <main id="content">{{ content }}</main>
+  {% else %}
+  <main id="content" class="project-document project-wrap">
+    <nav aria-label="Notifier documentation"><a href="{{ '/' | relative_url }}">← Codex &amp; Claude Code ntfy Notifier</a></nav>
+    {{ content }}
+  </main>
+  {% endif %}
+  <footer class="portfolio-footer project-wrap"><p>Independent of OpenAI, Anthropic and ntfy.</p></footer>
+</body>
+</html>

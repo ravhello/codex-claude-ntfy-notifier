@@ -3,55 +3,48 @@ layout: default
 title: "Codex & Claude Code ntfy Notifier"
 description: Completion and reply-needed alerts from ChatGPT Codex and Claude Code to subscribed ntfy devices.
 image: /assets/social-preview.png
+portfolio_home: true
 ---
 
-# Follow ChatGPT Codex and Claude Code from any subscribed device
+<section class="project-hero" aria-labelledby="follow-chatgpt-codex-and-claude-code-from-any-subscribed-device">
+  <div class="project-wrap project-hero-grid">
+    <div>
+      <h1 id="follow-chatgpt-codex-and-claude-code-from-any-subscribed-device">Codex &amp; Claude Code ntfy Notifier</h1>
+      <p class="project-lead">Get an alert when your local coding task finishes or needs a reply. One ntfy topic delivers it to your subscribed phone, tablet and desktop.</p>
+      <div class="project-actions">
+        <a class="project-button" href="demo/#interactive">Try the interactive replay</a>
+        <a class="project-button project-button-secondary" href="https://github.com/ravhello/codex-claude-ntfy-notifier#quick-start">Quick start <span aria-hidden="true">↗</span></a>
+      </div>
+    </div>
+    <figure class="project-media">
+      <video width="1280" height="720" controls muted playsinline preload="none" poster="assets/codex-ntfy-notifier-demo-poster.webp" aria-label="Silent video walkthrough" aria-describedby="notifier-preview-caption">
+        <source src="assets/codex-ntfy-notifier-demo.mp4" type="video/mp4">
+        Your browser does not support embedded video.
+      </video>
+      <figcaption id="notifier-preview-caption">The same completion alert appears on Android, iPad and Windows in this illustrated walkthrough. <a href="assets/codex-ntfy-notifier-demo.mp4">Open the MP4</a></figcaption>
+    </figure>
+  </div>
+</section>
 
-When your local coding task finishes, the notifier publishes an alert to one
-ntfy topic. Subscribe to that topic on your phone, tablet or computer to see
-the alert wherever you need it.
+<section class="project-wrap project-section" aria-labelledby="how-it-works">
+  <h2 id="how-it-works">How it works</h2>
+  <div class="project-facts">
+    <article><h3>Confirm completion</h3><p>The worker waits for the matching turn, newer work, active goals and subagents before queuing a completion alert.</p></article>
+    <article><h3>Retry from the outbox</h3><p>Persistent delivery retries temporary failures. Stable keys and local receipts deduplicate repeat signals. Transport is at least once after idle confirmation.</p></article>
+    <article><h3>Ask for a reply</h3><p>An unanswered root question can send a separate alert. The worker checks that it still needs a reply before each attempt.</p></article>
+  </div>
+  <p class="project-detail"><a href="demo/#walkthrough">Watch the HD walkthrough</a> · <a href="demo/#interactive">Inspect retry and deduplication</a></p>
+</section>
 
-**[Watch the HD demo](demo/#walkthrough)** · [Interactive replay](demo/#interactive) ·
-[Quick start](https://github.com/ravhello/codex-claude-ntfy-notifier#quick-start) ·
-[GitHub repository](https://github.com/ravhello/codex-claude-ntfy-notifier)
-
-<figure style="margin: 1.5rem 0;">
-  <video width="1280" height="720" style="display: block; max-width: 100%; height: auto;" controls muted playsinline preload="none" poster="assets/codex-ntfy-notifier-demo-poster.webp" aria-label="Silent video walkthrough" aria-describedby="notifier-preview-caption">
-    <source src="assets/codex-ntfy-notifier-demo.mp4" type="video/mp4">
-    Your browser does not support embedded video.
-  </video>
-  <figcaption id="notifier-preview-caption">
-    In this illustrated walkthrough, a task finishes in ChatGPT Codex or Claude Code. The same completion alert appears on Android, iPad and Windows.
-    <a href="assets/codex-ntfy-notifier-demo.mp4">Open the MP4</a>
-  </figcaption>
-</figure>
-
-The interactive replay shows how the worker handles a temporary failure and a repeated event.
-
-## How it works
-
-The notifier waits for local lifecycle evidence, including the matching turn,
-any newer work, active goals and subagents. Confirmed completions enter a
-persistent outbox. Stable keys and local receipts deduplicate repeat signals
-while a worker retries temporary failures. The transport is at least once
-after idle confirmation.
-
-Unanswered root questions can generate a separate **Reply needed** alert.
-The worker checks that the question still needs an answer at each attempt.
-The default completion payload uses the project name, origin and a short
-thread identifier. Optional task content and paths require opt-in.
-
-## Install on your coding host
-
-Use ChatGPT Codex with the app, VS Code or CLI on Windows, WSL2, native Linux
-or a supported Remote SSH host. Enable Claude Code on Windows, including the
-Code tab in Claude Desktop. The worker reads lifecycle evidence on the host
-where the agent runs.
-
-[Installation and configuration](reference.html) ·
-[Latest release](https://github.com/ravhello/codex-claude-ntfy-notifier/releases/latest) ·
-[Architecture](architecture.html) · [Privacy and security](security-and-privacy.html) ·
-[Troubleshooting](troubleshooting.html)
-
-Codex & Claude Code ntfy Notifier is an unofficial community project, independent of OpenAI,
-Anthropic and ntfy.
+<section class="project-wrap project-section" aria-labelledby="install-on-your-coding-host">
+  <h2 id="install-on-your-coding-host">Install on your coding host</h2>
+  <p>Use ChatGPT Codex on Windows, WSL2, native Linux or a supported Remote SSH host, or Claude Code on Windows, including the Code tab in Claude Desktop. The worker reads lifecycle evidence where the agent runs.</p>
+  <p>The default alert includes the project name, origin and a short thread identifier. Task content and paths require opt-in.</p>
+  <nav class="project-links" aria-label="Notifier guides">
+    <a href="reference.html">Installation and configuration</a>
+    <a href="https://github.com/ravhello/codex-claude-ntfy-notifier/releases/latest">Latest release</a>
+    <a href="architecture.html">Architecture</a>
+    <a href="security-and-privacy.html">Privacy and security</a>
+    <a href="troubleshooting.html">Troubleshooting</a>
+  </nav>
+</section>
