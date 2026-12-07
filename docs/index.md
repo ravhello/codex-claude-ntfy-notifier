@@ -15,11 +15,18 @@ the alert wherever you need it.
 [Quick start](https://github.com/ravhello/codex-claude-ntfy-notifier#quick-start) ·
 [GitHub repository](https://github.com/ravhello/codex-claude-ntfy-notifier)
 
-![A coding task finishes and the same ntfy alert appears on Android, iPad and Windows](assets/codex-ntfy-notifier-demo.gif)
+<figure style="margin: 1.5rem 0;">
+  <video width="1280" height="720" style="display: block; max-width: 100%; height: auto;" controls muted playsinline preload="none" poster="assets/codex-ntfy-notifier-demo-poster.webp" aria-label="Silent video walkthrough" aria-describedby="notifier-preview-caption">
+    <source src="assets/codex-ntfy-notifier-demo.mp4" type="video/mp4">
+    Your browser does not support embedded video.
+  </video>
+  <figcaption id="notifier-preview-caption">
+    In this illustrated walkthrough, a task finishes in ChatGPT Codex or Claude Code. The same completion alert appears on Android, iPad and Windows.
+    <a href="assets/codex-ntfy-notifier-demo.mp4">Open the MP4</a>
+  </figcaption>
+</figure>
 
-Watch the notification arrive through the ntfy app on Android, iPhone or iPad
-and through ntfy in a Windows browser. The interactive replay shows how the
-worker handles a temporary failure and a repeated event.
+The interactive replay shows how the worker handles a temporary failure and a repeated event.
 
 ## How it works
 
