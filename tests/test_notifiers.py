@@ -1906,7 +1906,9 @@ $partialValues = [CodexNtfyWinSqlite]::ScanLifecycleSummary(
         )
         self.assertEqual(result.returncode, 0, msg=f"stdout={result.stdout}\nstderr={result.stderr}")
         summary = json.loads(result.stdout)
-        self.assertEqual(summary["count"], 23)
+        # The eight added fields carry bounded terminal-error and goal/turn
+        # provenance, never transcript content. The original indexes remain.
+        self.assertEqual(summary["count"], 31)
         self.assertEqual(summary["candidate_type"], "task_complete")
         self.assertEqual(summary["candidate_has_user"], "1")
         self.assertEqual(summary["open_later_turn"], open_turn)
@@ -1914,7 +1916,7 @@ $partialValues = [CodexNtfyWinSqlite]::ScanLifecycleSummary(
         self.assertFalse(summary["contains_history"])
         self.assertEqual(summary["candidate_message_utf16_length"], 8_191)
         self.assertFalse(summary["candidate_message_has_replacement"])
-        self.assertEqual(summary["private_count"], 23)
+        self.assertEqual(summary["private_count"], 31)
         self.assertFalse(summary["private_contains_message"])
         self.assertEqual(summary["partial_count"], 23)
         self.assertEqual(summary["partial_incomplete"], "1")
@@ -1957,6 +1959,14 @@ function Sanitize-NotificationText {
 $script:RolloutProbeCache = @{}
 $MaxFallbackRolloutLineBytes = 8 * 1024 * 1024
 $Utf8StrictNoBom = [Text.UTF8Encoding]::new($false, $true)
+$ast = [Management.Automation.Language.Parser]::ParseFile($env:CODEX_NTFY_TEST_NOTIFIER, [ref]$null, [ref]$null)
+foreach ($name in @('Get-CodexTerminalErrorKind', 'Get-LifecycleTimestampUnixMs')) {
+  $definitions = @($ast.FindAll({ param($node)
+    $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
+  }, $true))
+  if ($definitions.Count -ne 1) { throw "incremental probe dependency unavailable: $name" }
+  . ([scriptblock]::Create($definitions[0].Extent.Text))
+}
 Invoke-Expression $notifier.Substring($start, $end - $start)
 $privateProbe = Update-RolloutProbe -Path $env:CODEX_NTFY_TEST_ROLLOUT -IncludeMessage $false
 $privateState = $privateProbe.state

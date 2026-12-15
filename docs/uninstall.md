@@ -1,6 +1,6 @@
 # Uninstall and rollback
 
-These procedures apply to version 2.6.0. They are intentionally explicit because `~/.codex` belongs to Codex and `~/.claude/settings.json` may contain unrelated Claude configuration; never remove either whole directory.
+These procedures apply to the 2.6 series. They are intentionally explicit because `~/.codex` belongs to Codex and `~/.claude/settings.json` may contain unrelated Claude configuration; never remove either whole directory.
 
 An **uninstall** removes only this project’s managed `notify` command, `notify-ntfy` hook handlers, scripts, and worker while preserving unrelated Codex settings and hooks. A **rollback** restores the timestamped snapshot taken immediately before a particular installation or upgrade. Decide which outcome is wanted before deleting anything.
 

@@ -32,7 +32,7 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$ScriptVersion = '2.6.0'
+$ScriptVersion = '2.6.1'
 $MaxNtfyMessageBytes = 3500
 $SyntheticTestThreadId = '00000000-0000-4000-8000-000000000001'
 $ChatGptTaskUrlPrefix = 'https://chatgpt.com/codex/tasks/'
@@ -857,6 +857,14 @@ function New-EventRecord {
       Sanitize-NotificationText -Text ([string](Get-FirstObjectValue $Event @('last-assistant-message', 'last_assistant_message'))) -MaxLength 4000 -PreserveLines
     } else { '' }
   }
+  $terminalErrorKind = ''
+  if ($Provider -ceq 'codex' -and $CandidateKind -cin @('rollout_watch','rollout_probe') -and
+      [string](Get-FirstObjectValue $Event @('completion-event-type','completion_event_type')) -ceq 'task_complete') {
+    $internalErrorKind = Get-FirstObjectValue $Event @('terminal-error-kind','terminal_error_kind')
+    if ($internalErrorKind -is [string] -and $internalErrorKind -cin @('usage_limit_exceeded','server_overloaded','context_window_exceeded','rate_limit_exceeded','budget_limit_exceeded','internal_server_error','terminal_error')) {
+      $terminalErrorKind = $internalErrorKind
+    }
+  }
 
   return [pscustomobject]@{
     schema = 1
@@ -873,6 +881,7 @@ function New-EventRecord {
     candidate_kind = $CandidateKind
     source_event = $SourceEvent
     completion_event_type = [string](Get-FirstObjectValue $Event @('completion-event-type', 'completion_event_type'))
+    terminal_error_kind = $terminalErrorKind
     goal_status = [string](Get-FirstObjectValue $Event @('goal-status', 'goal_status'))
     candidate_revision = [Guid]::NewGuid().ToString('N')
     claude_session_epoch = [int64](Get-FirstObjectValue $Event @('claude-session-epoch', 'claude_session_epoch'))
@@ -2123,6 +2132,24 @@ function Get-AttentionDeliveryCounts {
   return [pscustomobject]@{ pending = $pending; waiting = $waiting }
 }
 
+function Get-SentAttentionRecordProbe {
+  param([object]$Record)
+  if ($null -eq (Get-Variable -Name SentAttentionProbeBackoff -Scope Script -ErrorAction SilentlyContinue)) { $script:SentAttentionProbeBackoff = @{} }
+  $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  $binding = Get-Sha256Hex (($Record.key, $Record.transcript_path, $Record.session_codex_home, $Record.session_sqlite_home, $Record.created_unix_ms) -join '|')
+  if ($script:SentAttentionProbeBackoff.ContainsKey($binding) -and [int64]$script:SentAttentionProbeBackoff[$binding] -gt $now) {
+    return New-AttentionProbeResult -ThreadId $Record.thread_id
+  }
+  $probe = Get-AttentionRecordProbe -Record $Record
+  if ($probe.state -eq 'unknown') {
+    if ($script:SentAttentionProbeBackoff.Count -ge 4096) { $script:SentAttentionProbeBackoff.Clear() }
+    # Already-sent unknown trackers are not delivery work. Retain their durable
+    # identity and retry at most every 30s; new/unsent questions never use this.
+    $script:SentAttentionProbeBackoff[$binding] = $now + 30000
+  } else { [void]$script:SentAttentionProbeBackoff.Remove($binding) }
+  return $probe
+}
+
 function Process-AttentionPending {
   param([object]$Config)
   $result = [pscustomobject]@{ nextDueUnixMs = $null; remaining = 0 }
@@ -2145,7 +2172,7 @@ function Process-AttentionPending {
           if ($sentSnapshot.state -ne 'valid') { continue }
           # Keep an O(active questions) tracker while the sent question remains
           # unanswered. It is not undelivered work and cannot hold one-shot drain.
-          $tracked = Get-AttentionRecordProbe $record
+          $tracked = Get-SentAttentionRecordProbe -Record $record
           if ($tracked.state -in @('resolved','none')) {
             [void](Invoke-WithRecordMutationLock -Key $record.key -Action {
               param($path, $snapshot)
@@ -2311,7 +2338,9 @@ function Get-AttentionCompletionDisposition {
           $tracked.session_codex_home -cne $attentionSessionHome -or $tracked.session_sqlite_home -cne $sqliteHome -or
           ($provider -eq 'codex' -and $tracked.turn_id -cne [string]$Record.turn_id)) { continue }
       $trackedPath = if ([string]::IsNullOrWhiteSpace($path)) { $tracked.transcript_path } else { $path }
-      $trackedProbe = if ($provider -eq 'claude') { Get-ClaudeAttentionState -TranscriptPath $trackedPath -ThreadId $Record.thread_id -ExpectedTurnId $tracked.turn_id -ExpectedCallId $tracked.call_id }
+      $sentTracker = if ($provider -eq 'codex') { Read-AttentionRecordSnapshot -Path (Join-Path $AttentionSentDir ($tracked.key + '.json')) -Sent } else { $null }
+      $trackedProbe = if ($null -ne $sentTracker -and $sentTracker.state -eq 'valid') { Get-SentAttentionRecordProbe -Record $tracked }
+        elseif ($provider -eq 'claude') { Get-ClaudeAttentionState -TranscriptPath $trackedPath -ThreadId $Record.thread_id -ExpectedTurnId $tracked.turn_id -ExpectedCallId $tracked.call_id }
         else { Get-CodexAttentionState -TranscriptPath $trackedPath -ThreadId $Record.thread_id -ExpectedTurnId $tracked.turn_id -ExpectedCallId $tracked.call_id }
       if ($trackedProbe.state -eq 'unknown') { return 'unknown' }
       if ($trackedProbe.state -eq 'waiting') {
@@ -2833,10 +2862,37 @@ function Get-ClaudeGoalTranscriptState {
   return $unknown
 }
 
+function Get-CodexTerminalErrorKind {
+  param([object]$Payload, [string]$EventType = 'task_complete')
+  if ($EventType -cne 'task_complete' -or $Payload -isnot [pscustomobject] -or [string](Get-ObjectValue $Payload 'type' '') -cne 'task_complete') { return '' }
+  $failure = Get-ObjectValue $Payload 'error'
+  if ($failure -isnot [pscustomobject]) { return '' }
+  $message = Get-ObjectValue $failure 'message'
+  if ($message -isnot [string] -or [string]::IsNullOrWhiteSpace($message) -or $message.Length -gt 65536 -or
+      $null -eq $failure.PSObject.Properties['codex_error_info']) { return '' }
+  $info = Get-ObjectValue $failure 'codex_error_info'
+  if ($info -is [string]) {
+    if ($info -cnotmatch '^[a-z][a-z0-9_]{0,127}$') { return '' }
+    if ($info -cin @('usage_limit_exceeded','server_overloaded','context_window_exceeded','rate_limit_exceeded','budget_limit_exceeded','internal_server_error')) { return $info }
+    return 'terminal_error'
+  }
+  if ($null -eq $info -or $info -is [pscustomobject]) { return 'terminal_error' }
+  return ''
+}
+
+function Get-LifecycleTimestampUnixMs {
+  param([object]$Envelope)
+  $value = Get-ObjectValue $Envelope 'timestamp'
+  $parsed = [DateTimeOffset]::MinValue
+  if ($value -is [string] -and [DateTimeOffset]::TryParse($value, [ref]$parsed)) { return [Math]::Max([int64]0, $parsed.ToUnixTimeMilliseconds()) }
+  return [int64]0
+}
+
 function Get-CompletionLabel {
   param([object]$Record)
 
   $goal = ([string](Get-ObjectValue $Record 'goal_status' '')).Trim().ToLowerInvariant()
+  if (-not [string]::IsNullOrWhiteSpace([string](Get-ObjectValue $Record 'terminal_error_kind' ''))) { return 'error' }
   switch ($goal) {
     'blocked' { return 'blocked' }
     'paused' { return 'paused' }
@@ -2963,6 +3019,9 @@ function New-NtfyPayload {
     $payload['message'] = 'Reply needed'
     $payload['tags'] = @('question')
     $payload['priority'] = [int](Get-ObjectValue $Config 'attentionPriority' 4)
+  } elseif (-not [string]::IsNullOrWhiteSpace([string](Get-ObjectValue $Record 'terminal_error_kind' ''))) {
+    $payload['message'] = 'Codex stopped with an error.'
+    $payload['tags'] = @('warning')
   } elseif ([string](Get-ObjectValue $Record 'completion_event_type' '') -eq 'turn_aborted' -or
       [string](Get-ObjectValue $Record 'goal_status' '') -eq 'blocked') {
     # One compact error glyph keeps failed turns distinguishable even when the
@@ -3499,11 +3558,13 @@ public static class CodexNtfyWinSqlite {
         }
     }
 
-    private static int TryParseLifecyclePayload(JavaScriptSerializer serializer, string line, out Dictionary<string, object> payload) {
+    private static int TryParseLifecyclePayload(JavaScriptSerializer serializer, string line, out Dictionary<string, object> payload, out long eventMs) {
         payload = null;
+        eventMs = 0;
         try {
             Dictionary<string, object> envelope = serializer.DeserializeObject(line) as Dictionary<string, object>;
             if (envelope == null) return 0;
+            eventMs = TimestampMs(envelope);
             object envelopeType;
             if (!envelope.TryGetValue("type", out envelopeType)) return 0;
             bool responseItem = String.Equals(envelopeType as string, "response_item", StringComparison.Ordinal);
@@ -3584,6 +3645,30 @@ public static class CodexNtfyWinSqlite {
         return message.Substring(0, length);
     }
 
+    private static long TimestampMs(Dictionary<string, object> envelope) {
+        DateTimeOffset parsed;
+        string value = JsonString(envelope, "timestamp");
+        return DateTimeOffset.TryParse(value, out parsed) ? Math.Max(0, parsed.ToUnixTimeMilliseconds()) : 0;
+    }
+
+    private static string TerminalErrorKind(Dictionary<string, object> payload, string eventType) {
+        if (eventType != "task_complete") return String.Empty;
+        object raw;
+        Dictionary<string, object> failure = payload.TryGetValue("error", out raw) ? raw as Dictionary<string, object> : null;
+        if (failure == null) return String.Empty;
+        string message = JsonString(failure, "message");
+        object info;
+        if (String.IsNullOrWhiteSpace(message) || message.Length > 65536 || !failure.TryGetValue("codex_error_info", out info)) return String.Empty;
+        string kind = info as string;
+        if (kind != null) {
+            if (!System.Text.RegularExpressions.Regex.IsMatch(kind, "^[a-z][a-z0-9_]{0,127}$")) return String.Empty;
+            if (kind == "usage_limit_exceeded" || kind == "server_overloaded" || kind == "context_window_exceeded" ||
+                kind == "rate_limit_exceeded" || kind == "budget_limit_exceeded" || kind == "internal_server_error") return kind;
+            return "terminal_error";
+        }
+        return info == null || info is Dictionary<string, object> ? "terminal_error" : String.Empty;
+    }
+
     public static string[] ScanLifecycleSummary(string path, string candidateTurnId) {
         return ScanLifecycleSummary(path, candidateTurnId, true);
     }
@@ -3609,6 +3694,13 @@ public static class CodexNtfyWinSqlite {
         long latestTerminalSequence = 0;
         bool latestTerminalUserMessage = false;
         string goalStatus = String.Empty;
+        string candidateErrorKind = String.Empty;
+        string latestErrorKind = String.Empty;
+        long candidateTerminalMs = 0;
+        long latestTerminalMs = 0;
+        long goalUpdatedMs = 0;
+        string goalTurnId = String.Empty;
+        Dictionary<string, long> turnStartMs = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
         Dictionary<string, long> openTurns = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
         Dictionary<string, bool> openTurnUserMessages = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         JavaScriptSerializer serializer = new JavaScriptSerializer();
@@ -3656,7 +3748,8 @@ public static class CodexNtfyWinSqlite {
                     line.IndexOf("\"user_message\"", StringComparison.Ordinal) < 0 &&
                     line.IndexOf("\"thread_goal_updated\"", StringComparison.Ordinal) < 0) continue;
                 Dictionary<string, object> payload;
-                int parseStatus = TryParseLifecyclePayload(serializer, line, out payload);
+                long eventMs;
+                int parseStatus = TryParseLifecyclePayload(serializer, line, out payload, out eventMs);
                 // A malformed line that advertises a lifecycle marker must not
                 // close an open turn or otherwise mutate the gate summary.
                 // Returning no summary makes PowerShell use the conservative
@@ -3685,6 +3778,7 @@ public static class CodexNtfyWinSqlite {
                     String.IsNullOrWhiteSpace(turnId)) return new string[0];
                 turnId = turnId.Trim();
                 if (eventType == "task_started") {
+                    turnStartMs[turnId] = eventMs;
                     openTurns[turnId] = sequence;
                     if (!openTurnUserMessages.ContainsKey(turnId)) openTurnUserMessages[turnId] = false;
                     currentTurn = turnId;
@@ -3695,6 +3789,7 @@ public static class CodexNtfyWinSqlite {
                             candidateUserMessage = true;
                     }
                 } else if (eventType == "task_complete" || eventType == "turn_aborted") {
+                    string errorKind = TerminalErrorKind(payload, eventType);
                     string terminalMessage = SummaryMessage(payload, includeMessage);
                     bool terminalUserMessage = false;
                     openTurnUserMessages.TryGetValue(turnId, out terminalUserMessage);
@@ -3709,12 +3804,16 @@ public static class CodexNtfyWinSqlite {
                     latestTerminalMessage = terminalMessage;
                     latestTerminalSequence = sequence;
                     latestTerminalUserMessage = terminalUserMessage;
+                    latestErrorKind = errorKind;
+                    latestTerminalMs = eventMs;
                     if (String.Equals(turnId, candidateTurnId, StringComparison.OrdinalIgnoreCase)) {
                         candidateUserMessage = candidateUserMessage || terminalUserMessage;
                         candidateType = eventType;
                         candidateMessage = terminalMessage;
                         candidateSequence = sequence;
-                        candidateFinalMessage = eventType == "turn_aborted" || !String.IsNullOrEmpty(terminalMessage);
+                        candidateFinalMessage = eventType == "turn_aborted" || !String.IsNullOrEmpty(terminalMessage) || !String.IsNullOrEmpty(errorKind);
+                        candidateErrorKind = errorKind;
+                        candidateTerminalMs = eventMs;
                         if (eventType == "task_complete") {
                             candidateCompletedSequence = sequence;
                             candidateCompletedMessage = terminalMessage;
@@ -3736,6 +3835,8 @@ public static class CodexNtfyWinSqlite {
                         status != "usage_limited" && status != "budget_limited" && status != "complete")
                         return new string[0];
                     goalStatus = status;
+                    goalUpdatedMs = eventMs;
+                    goalTurnId = !String.IsNullOrWhiteSpace(turnId) ? turnId : !String.IsNullOrWhiteSpace(currentTurn) ? currentTurn : latestTerminalTurn;
                 }
             }
         }
@@ -3757,7 +3858,12 @@ public static class CodexNtfyWinSqlite {
             new DateTimeOffset(after.LastWriteTimeUtc).ToUnixTimeMilliseconds().ToString(),
             latestTerminalUserMessage ? "1" : "0",
             candidateCompletedSequence.ToString(), candidateAbortedSequence.ToString(),
-            candidateCompletedMessage, candidateAbortedMessage, "0"
+            candidateCompletedMessage, candidateAbortedMessage, "0",
+            candidateErrorKind, latestErrorKind,
+            turnStartMs.ContainsKey(candidateTurnId) ? turnStartMs[candidateTurnId].ToString() : "0",
+            candidateTerminalMs.ToString(),
+            turnStartMs.ContainsKey(latestTerminalTurn) ? turnStartMs[latestTerminalTurn].ToString() : "0",
+            latestTerminalMs.ToString(), goalUpdatedMs.ToString(), goalTurnId
         });
         return result.ToArray();
     }
@@ -4022,14 +4128,41 @@ function Get-GoalDatabaseStatus {
   if (-not (Test-Path -LiteralPath $database)) {
     return [pscustomobject]@{ ok = $true; available = $false; found = $false; status = ''; error = '' }
   }
-  $row = Invoke-SqliteRow -DatabasePath $database -Sql 'SELECT status FROM thread_goals WHERE thread_id=?1 LIMIT 1' -Parameter $ThreadId -ColumnCount 1
+  $row = Invoke-SqliteRow -DatabasePath $database -Sql 'SELECT status, typeof(updated_at_ms), updated_at_ms FROM thread_goals WHERE thread_id=?1 LIMIT 1' -Parameter $ThreadId -ColumnCount 3
+  $hasTimestamp = $row.ok
+  if (-not $row.ok -and [string]$row.error -match '(?i)no such column') {
+    $row = Invoke-SqliteRow -DatabasePath $database -Sql 'SELECT status FROM thread_goals WHERE thread_id=?1 LIMIT 1' -Parameter $ThreadId -ColumnCount 1
+    $hasTimestamp = $false
+  }
+  $updated = [int64]0
+  if ($hasTimestamp -and $row.found -and [string]$row.values[1] -ceq 'integer') { [void][int64]::TryParse([string]$row.values[2], [ref]$updated) }
   return [pscustomobject]@{
     ok = $row.ok
     available = $row.ok
     found = $row.found
     status = if ($row.found) { ([string]$row.values[0]).ToLowerInvariant() } else { '' }
+    timestampAvailable = $hasTimestamp
+    updatedUnixMs = $updated
     error = $row.error
   }
+}
+
+function Get-ScopedCodexGoalStatus {
+  param([object]$Goal, [object]$State, [string]$TurnId)
+  $status = [string](Get-ObjectValue $Goal 'status' '')
+  if ([bool](Get-ObjectValue $Goal 'found' $false) -and $status -eq 'active') { return 'active' }
+  $start = if ($State.turnStartedUnixMs.ContainsKey($TurnId)) { [int64]$State.turnStartedUnixMs[$TurnId] } else { [int64]0 }
+  $terminal = if ($State.terminalUnixMs.ContainsKey($TurnId)) { [int64]$State.terminalUnixMs[$TurnId] } else { [int64]0 }
+  $terminalStatuses = @('paused','blocked','usage_limited','budget_limited','complete')
+  if ([bool](Get-ObjectValue $Goal 'found' $false) -and $status -in $terminalStatuses) {
+    if (-not [bool](Get-ObjectValue $Goal 'timestampAvailable' $false)) { return $status }
+    $updated = [int64](Get-ObjectValue $Goal 'updatedUnixMs' 0)
+    if ($start -gt 0 -and $terminal -ge $start -and $updated -ge $start -and $updated -le $terminal) { return $status }
+  }
+  $rolloutStatus = [string]$State.goalStatus
+  if ($rolloutStatus -eq 'active' -and -not [bool](Get-ObjectValue $Goal 'available' $false)) { return 'active' }
+  if ($rolloutStatus -in $terminalStatuses -and [string]$State.goalTurnId -eq $TurnId) { return $rolloutStatus }
+  return ''
 }
 
 function Get-DescendantThreadIds {
@@ -4256,12 +4389,17 @@ function New-RolloutProbeState {
     terminalTurns = @{}
     terminalEventTypes = @{}
     terminalMessages = @{}
+    terminalErrorKinds = @{}
+    turnStartedUnixMs = @{}
+    terminalUnixMs = @{}
     userMessageTurns = @{}
     finalMessageTurns = @{}
     currentTurnId = ''
     lastLifecycleType = 'unknown'
     lastLifecycleTurnId = ''
     goalStatus = ''
+    goalUpdatedUnixMs = [int64]0
+    goalTurnId = ''
     modifiedUnixMs = [int64]0
     snapshotChanged = $false
     summaryCandidateTurnId = ''
@@ -4384,7 +4522,9 @@ function Update-RolloutProbeStateFromLine {
       }
     }
     $State.sequence = [int64]$State.sequence + 1
+    $eventUnixMs = Get-LifecycleTimestampUnixMs -Envelope $item
     if ($eventType -eq 'task_started') {
+      $State.turnStartedUnixMs[$turn] = $eventUnixMs
       $State.openTurns[$turn] = [int64]$State.sequence
       $State.lastLifecycleType = 'task_started'
       $State.lastLifecycleTurnId = $turn
@@ -4394,19 +4534,25 @@ function Update-RolloutProbeStateFromLine {
       $State.completedTurns[$turn] = [int64]$State.sequence
       $State.terminalTurns[$turn] = [int64]$State.sequence
       $State.terminalEventTypes[$turn] = 'task_complete'
+      $State.terminalUnixMs[$turn] = $eventUnixMs
+      $terminalErrorKind = Get-CodexTerminalErrorKind -Payload $payload -EventType $eventType
+      $State.terminalErrorKinds[$turn] = $terminalErrorKind
       $State.lastLifecycleType = 'task_complete'
       $State.lastLifecycleTurnId = $turn
       $lastAgentMessage = [string](Get-FirstObjectValue $payload @('last_agent_message', 'last-assistant-message', 'last_assistant_message'))
       $State.terminalMessages[$turn] = if ($IncludeMessage) {
         Sanitize-NotificationText -Text $lastAgentMessage -MaxLength 4000 -PreserveLines
       } else { '' }
-      if (-not [string]::IsNullOrWhiteSpace($lastAgentMessage)) { $State.finalMessageTurns[$turn] = $true }
+      if (-not [string]::IsNullOrWhiteSpace($lastAgentMessage) -or -not [string]::IsNullOrWhiteSpace($terminalErrorKind)) { $State.finalMessageTurns[$turn] = $true }
+      else { [void]$State.finalMessageTurns.Remove($turn) }
       if ([string]$State.currentTurnId -eq $turn) { $State.currentTurnId = '' }
     } elseif ($eventType -eq 'turn_aborted' -and -not [string]::IsNullOrWhiteSpace($turn)) {
       [void]$State.openTurns.Remove($turn)
       $State.abortedTurns[$turn] = [int64]$State.sequence
       $State.terminalTurns[$turn] = [int64]$State.sequence
       $State.terminalEventTypes[$turn] = 'turn_aborted'
+      $State.terminalUnixMs[$turn] = $eventUnixMs
+      $State.terminalErrorKinds[$turn] = ''
       $State.terminalMessages[$turn] = ''
       $State.lastLifecycleType = 'turn_aborted'
       $State.lastLifecycleTurnId = $turn
@@ -4416,6 +4562,9 @@ function Update-RolloutProbeStateFromLine {
       $State.userMessageTurns[[string]$State.currentTurnId] = $true
     } elseif ($eventType -eq 'thread_goal_updated') {
       $State.goalStatus = $status
+      $State.goalUpdatedUnixMs = $eventUnixMs
+      $State.goalTurnId = if (-not [string]::IsNullOrWhiteSpace($turn)) { $turn }
+        elseif (-not [string]::IsNullOrWhiteSpace([string]$State.currentTurnId)) { [string]$State.currentTurnId } else { [string]$State.lastLifecycleTurnId }
     }
   } catch {
     # A newline-terminated record that advertises a lifecycle event but cannot
@@ -4549,6 +4698,18 @@ function Get-FastRolloutProbe {
     $state.snapshotChanged = [int64]$values[12] -ne [int64]$values[14] -or [int64]$values[13] -ne [int64]$values[15]
     $state.incompleteTail = [string]$values[22] -eq '1'
     $state.goalStatus = [string]$values[11]
+    if ($values.Count -ge 31) {
+      $state.terminalErrorKinds[$CandidateTurnId] = [string]$values[23]
+      $state.turnStartedUnixMs[$CandidateTurnId] = [int64]$values[25]
+      $state.terminalUnixMs[$CandidateTurnId] = [int64]$values[26]
+      if (-not [string]::IsNullOrWhiteSpace($latestTurn)) {
+        $state.terminalErrorKinds[$latestTurn] = [string]$values[24]
+        $state.turnStartedUnixMs[$latestTurn] = [int64]$values[27]
+        $state.terminalUnixMs[$latestTurn] = [int64]$values[28]
+      }
+      $state.goalUpdatedUnixMs = [int64]$values[29]
+      $state.goalTurnId = [string]$values[30]
+    }
     if ([string]$values[2] -eq '1') { $state.userMessageTurns[$CandidateTurnId] = $true }
 
     $seenTerminals = @{}
@@ -4578,7 +4739,8 @@ function Get-FastRolloutProbe {
       $state.terminalMessages[$terminal.turn] = if ($IncludeMessage) {
         Sanitize-NotificationText -Text $message -MaxLength 4000 -PreserveLines
       } else { '' }
-      if ($terminal.type -eq 'turn_aborted' -or -not [string]::IsNullOrWhiteSpace($message)) {
+      if ($terminal.type -eq 'turn_aborted' -or -not [string]::IsNullOrWhiteSpace($message) -or
+          ($state.terminalErrorKinds.ContainsKey($terminal.turn) -and -not [string]::IsNullOrWhiteSpace([string]$state.terminalErrorKinds[$terminal.turn]))) {
         $state.finalMessageTurns[$terminal.turn] = $true
       }
     }
@@ -4628,6 +4790,15 @@ function Get-FastRolloutLatestProbe {
     $state.snapshotChanged = [int64]$values[12] -ne [int64]$values[14] -or [int64]$values[13] -ne [int64]$values[15]
     $state.incompleteTail = [string]$values[22] -eq '1'
     $state.goalStatus = [string]$values[11]
+    if ($values.Count -ge 31) {
+      if (-not [string]::IsNullOrWhiteSpace($latestTurn)) {
+        $state.terminalErrorKinds[$latestTurn] = [string]$values[24]
+        $state.turnStartedUnixMs[$latestTurn] = [int64]$values[27]
+        $state.terminalUnixMs[$latestTurn] = [int64]$values[28]
+      }
+      $state.goalUpdatedUnixMs = [int64]$values[29]
+      $state.goalTurnId = [string]$values[30]
+    }
     if (-not [string]::IsNullOrWhiteSpace($openTurn) -and $openSequence -gt $latestSequence) {
       $state.openTurns[$openTurn] = $openSequence
       $state.currentTurnId = $openTurn
@@ -4643,7 +4814,8 @@ function Get-FastRolloutLatestProbe {
       $state.terminalEventTypes[$latestTurn] = $latestType
       $state.terminalMessages[$latestTurn] = ''
       if ([string]$values[17] -eq '1') { $state.userMessageTurns[$latestTurn] = $true }
-      if ($latestType -eq 'turn_aborted' -or -not [string]::IsNullOrWhiteSpace([string]$values[7])) {
+      if ($latestType -eq 'turn_aborted' -or -not [string]::IsNullOrWhiteSpace([string]$values[7]) -or
+          ($state.terminalErrorKinds.ContainsKey($latestTurn) -and -not [string]::IsNullOrWhiteSpace([string]$state.terminalErrorKinds[$latestTurn]))) {
         $state.finalMessageTurns[$latestTurn] = $true
       }
       $state.lastLifecycleType = $latestType
@@ -4938,6 +5110,15 @@ function Test-RecordIdleGate {
   if ([string]::IsNullOrWhiteSpace($rolloutPath)) {
     return Get-UnknownGateResult -Record $Record -Config $Config -Reason 'rollout-path-unknown'
   }
+  if ([double]$Config.idleGraceSeconds -gt 0) {
+    try {
+      $currentRollout = Get-Item -LiteralPath $rolloutPath -ErrorAction Stop
+      $earlyQuietAt = ([DateTimeOffset]$currentRollout.LastWriteTimeUtc).ToUnixTimeMilliseconds() + [int64]($Config.idleGraceSeconds * 1000)
+      if (-not $currentRollout.PSIsContainer -and $now -lt $earlyQuietAt) {
+        return New-GateResult -State 'busy' -Reason 'rollout-not-quiet' -RetryAtUnixMs $earlyQuietAt
+      }
+    } catch { }
+  }
   $probeCacheKey = $rolloutPath.ToLowerInvariant()
   $cachedProbeState = if ($script:RolloutProbeCache.ContainsKey($probeCacheKey)) { $script:RolloutProbeCache[$probeCacheKey] } else { $null }
   $probe = if ($null -ne $cachedProbeState -and
@@ -5005,6 +5186,8 @@ function Test-RecordIdleGate {
   $completionSequence = [int64]$terminalTurns[$turnId]
   Set-RecordValue -Record $Record -Name 'candidate_rollout_path' -Value $rolloutPath
   Set-RecordValue -Record $Record -Name 'rollout_sequence' -Value $completionSequence
+  Set-RecordValue -Record $Record -Name 'candidate_started_unix_ms' -Value $(if ($state.turnStartedUnixMs.ContainsKey($turnId)) { [int64]$state.turnStartedUnixMs[$turnId] } else { [int64]0 })
+  Set-RecordValue -Record $Record -Name 'candidate_terminal_unix_ms' -Value $(if ($state.terminalUnixMs.ContainsKey($turnId)) { [int64]$state.terminalUnixMs[$turnId] } else { [int64]0 })
   $latestTerminal = $state.terminalTurns.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 1
   if ($null -ne $latestTerminal -and [int64]$latestTerminal.Value -gt $completionSequence) {
     $latestTurnId = [string]$latestTerminal.Key
@@ -5035,6 +5218,7 @@ function Test-RecordIdleGate {
           cwd = [string](Get-ObjectValue $storedEvent 'cwd' '')
           'last-assistant-message' = $latestMessage
           'completion-event-type' = $latestEventType
+          'terminal-error-kind' = if ($state.terminalErrorKinds.ContainsKey($latestTurnId)) { [string]$state.terminalErrorKinds[$latestTurnId] } else { '' }
           transcript_path = $rolloutPath
           'rollout-sequence' = $latestSequence
         }
@@ -5065,15 +5249,10 @@ function Test-RecordIdleGate {
   if (-not $goal.ok) {
     return Get-UnknownGateResult -Record $Record -Config $Config -Reason 'goal-probe-failed'
   }
-  $rolloutGoalStatus = [string]$state.goalStatus
-  $goalStatus = if ($goal.found) {
-    $goal.status
-  } elseif ($goal.available) {
-    if ($rolloutGoalStatus -in @('paused', 'blocked', 'usage_limited', 'budget_limited', 'complete')) { $rolloutGoalStatus } else { '' }
-  } else {
-    $rolloutGoalStatus
-  }
+  $goalStatus = Get-ScopedCodexGoalStatus -Goal $goal -State $state -TurnId $turnId
   Set-RecordValue -Record $Record -Name 'goal_status' -Value $goalStatus
+  $terminalErrorKind = if ($completionEventType -eq 'task_complete' -and $state.terminalErrorKinds.ContainsKey($turnId)) { [string]$state.terminalErrorKinds[$turnId] } else { '' }
+  Set-RecordValue -Record $Record -Name 'terminal_error_kind' -Value $terminalErrorKind
   if ($Config.goalAware -and $goalStatus -eq 'active') {
     return New-GateResult -State 'busy' -Reason 'goal-active' -RetryAtUnixMs ($now + [int64]([Math]::Max(0.1, $Config.goalPollSeconds) * 1000))
   }
@@ -5091,7 +5270,7 @@ function Test-RecordIdleGate {
   }
   $sourceEvent = [string](Get-ObjectValue $Record 'source_event' '')
   $goalIsTerminal = $goalStatus -in @('paused', 'blocked', 'usage_limited', 'budget_limited', 'complete')
-  if ($Config.suppressTechnicalTurns -and $sourceEvent -ne 'Stop' -and -not $goalIsTerminal) {
+  if ($Config.suppressTechnicalTurns -and $sourceEvent -ne 'Stop' -and -not $goalIsTerminal -and [string]::IsNullOrWhiteSpace($terminalErrorKind)) {
     $hasUserMessage = $state.userMessageTurns.ContainsKey($turnId)
     $hasFinalMessage = $state.finalMessageTurns.ContainsKey($turnId)
     if (-not $hasUserMessage -or -not $hasFinalMessage) {
@@ -5185,21 +5364,33 @@ function Get-RecentRolloutFiles {
     $cursorFiles = @(Get-ChildItem -LiteralPath $WatchDir -Filter '*.json' -File -ErrorAction SilentlyContinue | Sort-Object Name)
     $cursorBatchSize = [int](Get-ObjectValue $Config 'watchCursorBatchSize' 64)
     $cursorMetadata = @{}
-    $localCursorFiles = @()
-    $remoteCursorFiles = @()
+    $localCursorFiles = New-Object 'Collections.Generic.List[object]'
+    $remoteCursorFiles = New-Object 'Collections.Generic.List[object]'
     foreach ($cursorFile in $cursorFiles) {
       try {
-        $cursor = Read-JsonFile -Path $cursorFile.FullName
+        # A cold UNC scan inventories cursor files stored on the local disk.
+        # Shared-delete avoids interfering with an atomic cursor write, and a
+        # direct small-file read avoids two filesystem cmdlets per cursor.
+        if ($cursorFile.Length -gt 65536) { continue }
+        $cursorStream = [IO.File]::Open($cursorFile.FullName, [IO.FileMode]::Open,
+          [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+        try {
+          if ($cursorStream.Length -gt 65536) { continue }
+          $cursorReader = [IO.StreamReader]::new($cursorStream, [Text.UTF8Encoding]::new($false, $true), $true)
+          try { $cursor = $cursorReader.ReadToEnd() | ConvertFrom-Json -ErrorAction Stop }
+          finally { $cursorReader.Dispose() }
+        } finally { $cursorStream.Dispose() }
         $rolloutPath = [string](Get-ObjectValue $cursor 'rollout_path' '')
         if ([string]::IsNullOrWhiteSpace($rolloutPath)) { continue }
         $durableCursorPaths[$rolloutPath.ToLowerInvariant()] = $true
         $sessionHome = [string](Get-ObjectValue $cursor 'session_codex_home' '')
         $isRemoteCursor = (Test-RemoteWatchPath -Path $sessionHome) -or (Test-RemoteWatchPath -Path $rolloutPath)
+        if ($ScanScope -eq 'Remote' -and -not $isRemoteCursor) { continue }
         $cursorMetadata[$cursorFile.FullName.ToLowerInvariant()] = $cursor
         if ($isRemoteCursor) {
-          $remoteCursorFiles += $cursorFile
+          $remoteCursorFiles.Add($cursorFile)
         } else {
-          $localCursorFiles += $cursorFile
+          $localCursorFiles.Add($cursorFile)
         }
       } catch {
         continue
@@ -5223,8 +5414,8 @@ function Get-RecentRolloutFiles {
     }
     $selectedCursorFiles = switch ($ScanScope) {
       'Local' { @($selectedLocalCursorFiles); break }
-      'Remote' { @($remoteCursorFiles); break }
-      default { @($selectedLocalCursorFiles) + @($remoteCursorFiles); break }
+      'Remote' { $remoteCursorFiles.ToArray(); break }
+      default { @($selectedLocalCursorFiles) + $remoteCursorFiles.ToArray(); break }
     }
     foreach ($cursorFile in @($selectedCursorFiles)) {
       try {
@@ -5556,7 +5747,7 @@ function Scan-RolloutFile {
       $envelope = $line.TrimEnd("`r") | ConvertFrom-Json -ErrorAction Stop
       $payload = Get-ObjectValue $envelope 'payload'
       $eventType = [string](Get-ObjectValue $payload 'type' '')
-      if ($eventType -notin @('task_complete', 'turn_aborted')) { continue }
+      if ([string](Get-ObjectValue $envelope 'type' '') -cne 'event_msg' -or $eventType -notin @('task_complete', 'turn_aborted')) { continue }
       $turnId = [string](Get-FirstObjectValue $payload @('turn_id', 'turnId'))
       if ([string]::IsNullOrWhiteSpace($threadId)) {
         $completionMissingIdentity = $true
@@ -5575,6 +5766,7 @@ function Scan-RolloutFile {
         cwd = $cwd
         'last-assistant-message' = $lastMessage
         'completion-event-type' = $eventType
+        'terminal-error-kind' = Get-CodexTerminalErrorKind -Payload $payload -EventType $eventType
         source = $source
         transcript_path = $File.FullName
       }
@@ -5775,7 +5967,7 @@ function Invoke-PendingRecordCommit {
     }
     $writeRecord = if ($canonicalIsStop) { $canonical } else { $incomingRecord }
     if ($canonicalIsStop) {
-      foreach ($name in @('next_attempt_unix_ms', 'gate_reason', 'goal_status', 'completion_event_type', 'active_descendants', 'descendant_unknown_since', 'candidate_rollout_path', 'rollout_sequence', 'claude_goal_state', 'claude_goal_marker')) {
+      foreach ($name in @('next_attempt_unix_ms', 'gate_reason', 'goal_status', 'completion_event_type', 'terminal_error_kind', 'candidate_started_unix_ms', 'candidate_terminal_unix_ms', 'active_descendants', 'descendant_unknown_since', 'candidate_rollout_path', 'rollout_sequence', 'claude_goal_state', 'claude_goal_marker')) {
         $property = $incomingRecord.PSObject.Properties[$name]
         if ($null -ne $property) { Set-RecordValue -Record $writeRecord -Name $name -Value $property.Value }
       }
@@ -6309,6 +6501,51 @@ function Start-MaintenanceProcess {
   }
 }
 
+function Get-CodexPreSendDisposition {
+  param([object]$Record, [object]$Config)
+  # This is not a second idle gate. Only a positive newer lifecycle in the
+  # current root transcript can retire an already-promoted strict candidate.
+  if ([string]$Config.idleDetectionMode -ne 'strict' -or [string](Get-ObjectValue $Record 'provider' 'codex') -ne 'codex') { return 'keep' }
+  $attempts = Get-ObjectValue $Record 'attempts'
+  $sequence = Get-ObjectValue $Record 'rollout_sequence'
+  if ([string](Get-ObjectValue $Record 'gate_reason' '') -cne 'thread-idle' -or
+      ($attempts -isnot [int] -and $attempts -isnot [int64]) -or $attempts -ne 0 -or
+      ($sequence -isnot [int] -and $sequence -isnot [int64]) -or $sequence -le 0 -or
+      [string]::IsNullOrWhiteSpace([string](Get-ObjectValue $Record 'candidate_rollout_path' ''))) { return 'keep' }
+  $thread = [string](Get-ObjectValue $Record 'thread_id' '')
+  $turn = [string](Get-ObjectValue $Record 'turn_id' '')
+  if (-not (Test-AttentionGuid $thread) -or -not (Test-AttentionGuid $turn)) { return 'keep' }
+  try {
+    $sessionHome = [string](Get-ObjectValue $Record 'session_codex_home' $CodexHome)
+    $sqliteHome = [string](Get-ObjectValue $Record 'session_sqlite_home' $sessionHome)
+    $database = Get-StateDatabasePath -SqliteHome $sqliteHome
+    $row = Invoke-SqliteRow -DatabasePath $database -Sql 'SELECT rollout_path FROM threads WHERE id=?1 LIMIT 1' -Parameter $thread -ColumnCount 1
+    if (-not $row.ok -or -not $row.found) { return 'keep' }
+    $path = Resolve-RolloutPath -DatabasePathValue ([string]$row.values[0]) -SessionHome $sessionHome
+    if ([string]::IsNullOrWhiteSpace($path) -or -not (Test-Path -LiteralPath $path -PathType Leaf)) { return 'keep' }
+    if ((Get-EventClassification -Event ([pscustomobject]@{}) -ThreadId $thread -SessionHome $sessionHome -SqliteHome $sqliteHome) -ne 'root') { return 'keep' }
+    $snapshot = Read-AttentionSnapshot -TranscriptPath $path -Provider codex -MaxBytes 4194304
+    if (-not $snapshot.ok -or [string](Get-ObjectValue $snapshot.head 'type' '') -cne 'session_meta' -or
+        [string](Get-ObjectValue (Get-ObjectValue $snapshot.head 'payload') 'id' '') -cne $thread) { return 'keep' }
+    $candidateOrder = -1; $newerOrder = -1; $invalidOrder = -1
+    foreach ($frame in $snapshot.frames) {
+      if ($frame.invalid) { $invalidOrder = [int]$frame.order; continue }
+      $envelope = $frame.value
+      if ([string](Get-ObjectValue $envelope 'type' '') -cne 'event_msg') { continue }
+      $payload = Get-ObjectValue $envelope 'payload'
+      $kind = Get-ObjectValue $payload 'type'; $otherTurn = Get-ObjectValue $payload 'turn_id'
+      if ($kind -notin @('task_started','task_complete','turn_aborted')) { continue }
+      if (-not (Test-AttentionGuid $otherTurn)) { $invalidOrder = [int]$frame.order; continue }
+      if ($otherTurn -ceq $turn -and $kind -in @('task_complete','turn_aborted')) {
+        $candidateOrder = [int]$frame.order; $newerOrder = -1
+      } elseif ($otherTurn -ceq $turn) { $newerOrder = -1 }
+      elseif ($candidateOrder -ge 0) { $newerOrder = [int]$frame.order }
+    }
+    if ($candidateOrder -ge 0 -and $newerOrder -gt $candidateOrder -and $invalidOrder -lt $candidateOrder) { return 'superseded' }
+  } catch { }
+  return 'keep'
+}
+
 function Invoke-OutboxWorker {
   Ensure-RuntimeDirectories
   $lockStream = $null
@@ -6573,6 +6810,10 @@ function Invoke-OutboxWorker {
         }
         if ($attentionDisposition -eq 'unknown') {
           $nextDueMs = $nowMs + 1000
+          continue
+        }
+        if ((Get-CodexPreSendDisposition -Record $record -Config $config) -eq 'superseded') {
+          Move-ToSuppressed -Path $file.FullName -Record $record -Reason 'superseded'
           continue
         }
         try {

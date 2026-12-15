@@ -36,7 +36,7 @@ except ImportError:  # Windows fallback, useful for validation and Windows SSH h
     import msvcrt
 
 
-VERSION = "2.6.0"
+VERSION = "2.6.1"
 MAX_NTFY_MESSAGE_BYTES = 3500
 SYNTHETIC_TEST_THREAD_ID = "00000000-0000-4000-8000-000000000001"
 CHATGPT_TASK_URL_PREFIX = "https://chatgpt.com/codex/tasks/"
@@ -586,6 +586,75 @@ def goal_status(codex_home: Path, thread_id: str) -> tuple[bool, str]:
         "SELECT status FROM thread_goals WHERE thread_id = ? LIMIT 1",
         thread_id,
     )
+
+
+def goal_metadata(codex_home: Path, thread_id: str) -> tuple[bool, str, bool, int]:
+    """Keep legacy goal authority, exposing an optional typed timestamp."""
+    for database in (codex_home / "goals_1.sqlite", state_database_path(codex_home)):
+        schema_ok, column = sqlite_scalar(database,
+            "SELECT name FROM pragma_table_info('thread_goals') WHERE name = ? LIMIT 1", "updated_at_ms")
+        if not schema_ok:
+            continue
+        if not column:
+            available, rows = sqlite_rows(database, "SELECT status FROM thread_goals WHERE thread_id = ? LIMIT 1", thread_id)
+            if available:
+                return True, rows[0][0] if rows else "", False, 0
+            continue
+        available, rows = sqlite_rows(database,
+            "SELECT status, typeof(updated_at_ms), updated_at_ms FROM thread_goals WHERE thread_id = ? LIMIT 1", thread_id)
+        if not available:
+            continue
+        status = rows[0][0] if rows else ""
+        timestamp = 0
+        if len(rows) == 1 and rows[0][1] == "integer":
+            with contextlib.suppress(ValueError, OverflowError):
+                timestamp = max(0, int(rows[0][2]))
+        return True, status, True, timestamp
+    return False, "", False, 0
+
+
+def event_timestamp_unix_ms(value: Any) -> int:
+    if not isinstance(value, str) or not value.strip():
+        return 0
+    try:
+        parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return max(0, int(parsed.timestamp() * 1000)) if parsed.utcoffset() is not None else 0
+    except (ValueError, OverflowError, OSError):
+        return 0
+
+
+def terminal_error_kind(payload: Any) -> str:
+    """Classify only a structured terminal error; never retain its message."""
+    if not isinstance(payload, dict) or payload.get("type") != "task_complete":
+        return ""
+    error = payload.get("error")
+    if not isinstance(error, dict) or not isinstance(error.get("message"), str) or not error["message"].strip():
+        return ""
+    if len(error["message"]) > 65536 or "codex_error_info" not in error:
+        return ""
+    info = error["codex_error_info"]
+    if isinstance(info, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,127}", info):
+        return info if info in ("usage_limit_exceeded", "server_overloaded", "context_window_exceeded",
+                                "rate_limit_exceeded", "budget_limit_exceeded", "internal_server_error") else "terminal_error"
+    if info is None or isinstance(info, dict):
+        return "terminal_error"
+    return ""
+
+
+def scoped_goal_status(status: str, has_timestamp: bool, updated_ms: int,
+                       record: dict[str, Any], probe: dict[str, Any], goal_turn_id: str = "") -> str:
+    if status == "active" or status not in ("paused", "blocked", "usage_limited", "budget_limited", "complete"):
+        return status
+    if goal_turn_id and goal_turn_id != str(record.get("turn_id", "")):
+        return ""
+    if goal_turn_id:
+        return status
+    if has_timestamp:
+        started = int(probe.get("candidate_started_unix_ms", 0) or 0)
+        terminal = int(probe.get("candidate_terminal_unix_ms", 0) or 0)
+        if not (0 < started <= updated_ms <= terminal):
+            return ""
+    return status
 
 
 def descendant_threads(codex_home: Path, thread_id: str) -> tuple[bool, list[tuple[str, str]]]:
@@ -1485,12 +1554,12 @@ def _process_attention_pending_locked(
             classification = event_classification(runtime, {"source": probe.get("source")}, record["thread_id"],
                                                   record["session_codex_home"], record["session_sqlite_home"])
             if probe["state"] != "waiting" or classification != "root":
-                runtime.attention_backoff[path.name] = (info.st_size, info.st_mtime_ns, now_ms + 1000)
+                runtime.attention_backoff[path.name] = (info.st_size, info.st_mtime_ns, now_ms + (30000 if already_sent else 1000))
                 if not already_sent:
                     next_due = now_ms + 1000 if next_due is None else min(next_due, now_ms + 1000)
                 continue
             if already_sent:
-                runtime.attention_backoff[path.name] = (info.st_size, info.st_mtime_ns, now_ms + 1000)
+                runtime.attention_backoff[path.name] = (info.st_size, info.st_mtime_ns, now_ms + 30000)
                 continue
             # Re-read question and queue authority immediately before HTTP.
             final_probe = codex_attention_state(record["transcript_path"], record["thread_id"], record)
@@ -1668,6 +1737,12 @@ def update_idle_probe(runtime: Runtime, record: dict[str, Any], include_message:
     previous_offset = int(previous.get("offset", 0) or 0) if same_rollout else 0
     candidate_turn = str(record.get("turn_id", ""))
     current_turn = last_lifecycle_turn_id if last_lifecycle == "task_started" else ""
+    details = {
+        name: previous.get(name, default) if same_rollout else default
+        for name, default in (("candidate_started_unix_ms", 0), ("candidate_terminal_unix_ms", 0),
+                              ("candidate_terminal_error_kind", ""), ("latest_terminal_error_kind", ""),
+                              ("goal_turn_id", ""), ("goal_updated_unix_ms", 0))
+    }
 
     try:
         with rollout.open("rb") as handle:
@@ -1685,6 +1760,7 @@ def update_idle_probe(runtime: Runtime, record: dict[str, Any], include_message:
                 latest_terminal_end_offset = 0
                 latest_terminal_timestamp = ""
                 rollout_goal_status = ""
+                details = {name: "" if isinstance(value, str) else 0 for name, value in details.items()}
                 invalid_lifecycle = False
             snapshot_size = stat.st_size
             if snapshot_size > 0:
@@ -1692,6 +1768,7 @@ def update_idle_probe(runtime: Runtime, record: dict[str, Any], include_message:
                 if handle.read(1) != b"\n":
                     after = os.fstat(handle.fileno())
                     probe = {
+                        **details,
                         "status": (
                             "busy"
                             if last_lifecycle == "task_started"
@@ -1740,6 +1817,7 @@ def update_idle_probe(runtime: Runtime, record: dict[str, Any], include_message:
             observed_mtime_ms = after.st_mtime_ns // 1_000_000
     except OSError:
         probe = {
+            **details,
             "status": "unknown",
             "reason": "rollout-unreadable",
             "rollout_path": str(rollout),
@@ -1817,11 +1895,13 @@ def update_idle_probe(runtime: Runtime, record: dict[str, Any], include_message:
             last_lifecycle_turn_id = event_turn
             if event_type == "task_started":
                 current_turn = event_turn
+                if event_turn == candidate_turn:
+                    details["candidate_started_unix_ms"] = event_timestamp_unix_ms(envelope.get("timestamp"))
             if event_type in ("task_complete", "turn_aborted"):
                 latest_terminal_event_type = event_type
+                details["latest_terminal_error_kind"] = terminal_error_kind(payload)
                 raw_terminal_message = (
-                    str(payload.get("last_agent_message", ""))
-                    if event_type == "task_complete"
+                    payload["last_agent_message"] if event_type == "task_complete" and isinstance(payload.get("last_agent_message"), str)
                     else ""
                 )
                 latest_terminal_message = (
@@ -1833,7 +1913,14 @@ def update_idle_probe(runtime: Runtime, record: dict[str, Any], include_message:
                 latest_terminal_timestamp = str(envelope.get("timestamp", ""))
             if event_turn == candidate_turn and event_type in ("task_complete", "turn_aborted"):
                 candidate_completed = True
-                candidate_final_message = bool(str(payload.get("last_agent_message", "")).strip()) or event_type == "turn_aborted"
+                candidate_final_message = (isinstance(payload.get("last_agent_message"), str) and
+                                           bool(payload["last_agent_message"].strip())) or event_type == "turn_aborted" or bool(terminal_error_kind(payload))
+                details["candidate_terminal_unix_ms"] = event_timestamp_unix_ms(envelope.get("timestamp"))
+                details["candidate_terminal_error_kind"] = terminal_error_kind(payload)
+                if details["candidate_terminal_error_kind"]:
+                    record["terminal_error_kind"] = details["candidate_terminal_error_kind"]
+                else:
+                    record.pop("terminal_error_kind", None)
                 candidate_completion_end_offset = line_offset
                 record["completion_event_type"] = event_type
             if event_type in ("task_complete", "turn_aborted") and current_turn == event_turn:
@@ -1849,12 +1936,16 @@ def update_idle_probe(runtime: Runtime, record: dict[str, Any], include_message:
                 invalid_lifecycle = True
                 continue
             rollout_goal_status = goal_state
+            goal_turn = obj_value(payload, "turn_id", "turn-id", "turnId", default=current_turn)
+            details["goal_turn_id"] = goal_turn if isinstance(goal_turn, str) else ""
+            details["goal_updated_unix_ms"] = event_timestamp_unix_ms(envelope.get("timestamp"))
 
     status = "busy" if last_lifecycle == "task_started" else "idle" if last_lifecycle in ("task_complete", "turn_aborted") else "unknown"
     if candidate_completion_end_offset > 0:
         record["rollout_identity"] = str(rollout)
         record["completion_end_offset"] = candidate_completion_end_offset
     probe = {
+        **details,
         "status": status,
         "reason": "",
         "rollout_path": str(rollout),
@@ -1914,11 +2005,14 @@ def idle_gate(
         return True, now_ms, "disabled"
 
     probe = update_idle_probe(runtime, record, bool(config.get("include_message", False)))
-    goal_available, database_goal = goal_status(
+    goal_available, database_goal, goal_has_timestamp, goal_updated_ms = goal_metadata(
         Path(str(record.get("session_sqlite_home") or record.get("session_codex_home") or runtime.sqlite_home)),
         str(record.get("thread_id", "")),
     )
-    rollout_goal = str(probe.get("goal_status", ""))
+    database_goal = scoped_goal_status(database_goal, goal_has_timestamp, goal_updated_ms, record, probe)
+    rollout_goal = scoped_goal_status(str(probe.get("goal_status", "")), bool(probe.get("goal_updated_unix_ms")),
+                                      int(probe.get("goal_updated_unix_ms", 0) or 0), record, probe,
+                                      str(probe.get("goal_turn_id", "")))
     if goal_available:
         effective_goal = database_goal
         if not effective_goal and rollout_goal in ("paused", "blocked", "usage_limited", "budget_limited", "complete"):
@@ -2003,11 +2097,118 @@ def technical_suppression_reason(record: dict[str, Any], config: dict[str, Any])
     if str(record.get("goal_status", "")) in ("paused", "blocked", "usage_limited", "budget_limited", "complete"):
         return ""
     probe = record.get("idle_probe") if isinstance(record.get("idle_probe"), dict) else {}
+    if str(probe.get("candidate_terminal_error_kind", "")):
+        return ""
     if not bool(probe.get("candidate_user_message", False)):
         return "technical-turn"
     if not bool(probe.get("candidate_final_message", False)):
         return "technical-turn"
     return ""
+
+
+def codex_pre_send_superseded(runtime: Runtime, record: dict[str, Any], config: dict[str, Any]) -> bool:
+    """Revoke committed work only from positive, fresh same-root ordering.
+
+    Unknown evidence leaves normal outbox/retry semantics unchanged. Reading is
+    bounded even for very large chats; no idle/goal/descendant re-gate occurs.
+    """
+    if str(config.get("idle_detection_mode", "strict")).lower() != "strict" or record.get("provider", "codex") != "codex":
+        return False
+    attempts = record.get("attempts", 0)
+    if type(attempts) is not int or attempts != 0:
+        return False
+    committed_probe = record.get("idle_probe")
+    if (str(record.get("idle_reason", "")) != "idle" or not isinstance(committed_probe, dict) or
+            not committed_probe.get("candidate_completed") or
+            committed_probe.get("last_lifecycle_turn_id") != record.get("turn_id")):
+        # Direct off-mode commits are not retrospectively gated after a later
+        # config switch. Only an attested idle-origin promotion is eligible.
+        return False
+    thread_id, turn_id = str(record.get("thread_id", "")), str(record.get("turn_id", ""))
+    if not _attention_uuid(thread_id) or not _attention_uuid(turn_id):
+        return False
+    session_home = Path(str(record.get("session_codex_home") or runtime.codex_home))
+    sqlite_home = Path(str(record.get("session_sqlite_home") or session_home))
+    indexed, indexed_path = sqlite_scalar(state_database_path(sqlite_home),
+                                         "SELECT rollout_path FROM threads WHERE id = ? LIMIT 1", thread_id)
+    # The ordinary resolver intentionally has legacy filesystem fallbacks.
+    # Revocation must not use one when the current index is missing/unreadable.
+    if not indexed or not indexed_path:
+        return False
+    path = Path(indexed_path)
+    try:
+        before = path.lstat()
+        if not stat.S_ISREG(before.st_mode) or path.is_symlink():
+            return False
+        with _attention_reader(path) as handle:
+            opened = os.fstat(handle.fileno())
+            identity = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
+            if identity != (opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns):
+                return False
+            header = handle.readline(ATTENTION_MAX_HEADER_BYTES + 1)
+            if len(header) > ATTENTION_MAX_HEADER_BYTES or not header.endswith(b"\n"):
+                return False
+            envelope = json.loads(header.decode("utf-8-sig", errors="strict"))
+            meta = envelope.get("payload") if isinstance(envelope, dict) and envelope.get("type") == "session_meta" else None
+            if not isinstance(meta, dict) or meta.get("id") != thread_id:
+                return False
+            if event_classification(runtime, meta, thread_id, str(record.get("session_codex_home", "")),
+                                    str(record.get("session_sqlite_home", ""))) != "root":
+                return False
+
+            def lifecycle(raw_line: bytes) -> tuple[str, str]:
+                value = json.loads(raw_line.decode("utf-8-sig", errors="strict"))
+                payload = value.get("payload") if isinstance(value, dict) and value.get("type") == "event_msg" else None
+                if not isinstance(payload, dict) or payload.get("type") not in ("task_started", "task_complete", "turn_aborted"):
+                    return "", ""
+                candidate = obj_value(payload, "turn_id", "turn-id", "turnId", default="")
+                if not _attention_uuid(candidate):
+                    raise ValueError("unverifiable lifecycle identity")
+                return payload["type"], candidate
+
+            anchor = 0
+            stored_offset = record.get("completion_end_offset", 0)
+            if (type(stored_offset) is int and 0 < stored_offset <= opened.st_size and
+                    os.path.normcase(os.path.abspath(str(record.get("rollout_identity", "")))) ==
+                    os.path.normcase(os.path.abspath(str(path)))):
+                anchor_start = max(0, stored_offset - ATTENTION_MAX_HEADER_BYTES)
+                handle.seek(anchor_start)
+                chunk = handle.read(stored_offset - anchor_start)
+                if chunk.endswith(b"\n"):
+                    candidate_line = chunk.rstrip(b"\r\n").rsplit(b"\n", 1)[-1]
+                    kind, candidate = lifecycle(candidate_line)
+                    if kind in ("task_complete", "turn_aborted") and candidate == turn_id:
+                        anchor = stored_offset
+            start = max(0, opened.st_size - 4 * 1024 * 1024)
+            handle.seek(start)
+            if start:
+                handle.readline(4 * 1024 * 1024 + 1)
+                start = handle.tell()
+            tail = handle.read(opened.st_size - start)
+            if not tail or not tail.endswith(b"\n"):
+                return False
+            position, latest_kind, latest_turn, latest_position = start, "", "", 0
+            for index, raw_line in enumerate(tail.splitlines(keepends=True)):
+                if index >= 65536:
+                    return False
+                position += len(raw_line)
+                decoded = raw_line.decode("utf-8", errors="strict")
+                if not any(marker in decoded for marker in ("task_started", "task_complete", "turn_aborted")):
+                    continue
+                kind, candidate = lifecycle(raw_line)
+                if not kind:
+                    continue
+                latest_kind, latest_turn, latest_position = kind, candidate, position
+                if candidate == turn_id and kind in ("task_complete", "turn_aborted"):
+                    anchor = position
+            after = os.fstat(handle.fileno())
+        current = path.lstat()
+        if identity != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) or identity != (
+                current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns):
+            return False
+        return bool(anchor and latest_position > anchor and latest_turn != turn_id and latest_kind)
+    except (OSError, ValueError, TypeError, UnicodeError):
+        return False
 
 
 def new_record(
@@ -2211,6 +2412,8 @@ def enqueue_latest_probe_candidate(
     recovered["rollout_identity"] = str(probe.get("rollout_path", ""))
     recovered["completion_end_offset"] = int(probe.get("latest_terminal_end_offset", 0) or 0)
     recovered["completion_timestamp"] = str(probe.get("latest_terminal_timestamp", ""))
+    if probe.get("latest_terminal_error_kind"):
+        recovered["terminal_error_kind"] = str(probe["latest_terminal_error_kind"])
     status = enqueue_pending(runtime, recovered)
     runtime.log(
         f"recovered newer completion key={recovered['key'][:12]} from={stale_record['key'][:12]} status={status}"
@@ -2493,8 +2696,9 @@ def process_pending(runtime: Runtime, config: dict[str, Any], now_ms: int) -> in
             continue
 
         # Close the idle epoch with a second snapshot while the record is still
-        # pending. Once moved to outbox it is a durable delivery and must never
-        # be coalesced with a later, separate user request.
+        # pending. Outbox stays a durable delivery (not queue-coalesced); only
+        # positive newer same-root lifecycle evidence can obsolete strict idle
+        # promotions immediately before HTTP.
         final_now_ms = unix_ms()
         ready, probe_due, reason = idle_gate(runtime, record, config, final_now_ms)
         record["idle_reason"] = reason
@@ -2703,6 +2907,8 @@ def scan_rollout_file(
             continue
         with contextlib.suppress(json.JSONDecodeError):
             envelope = json.loads(line)
+            if not isinstance(envelope, dict) or envelope.get("type") != "event_msg":
+                continue
             payload = envelope.get("payload") if isinstance(envelope, dict) else None
             if not isinstance(payload, dict):
                 continue
@@ -2720,8 +2926,8 @@ def scan_rollout_file(
                 "thread-id": thread_id,
                 "turn-id": turn_id,
                 "cwd": cwd,
-                "last-assistant-message": str(payload.get("last_agent_message", ""))
-                if event_type == "task_complete"
+                "last-assistant-message": payload["last_agent_message"]
+                if event_type == "task_complete" and isinstance(payload.get("last_agent_message"), str)
                 else "",
                 "hook-event-name": "rollout-watch",
                 "completion-event-type": event_type,
@@ -2751,6 +2957,9 @@ def scan_rollout_file(
             record["rollout_identity"] = str(path)
             record["completion_end_offset"] = line_end_offset
             record["completion_timestamp"] = str(envelope.get("timestamp", ""))
+            error_kind = terminal_error_kind(payload)
+            if error_kind:
+                record["terminal_error_kind"] = error_kind
             if not scan_parent_is_alive(runtime, parent_pid, parent_token):
                 return 0
             if config["suppress_subagents"] and classification == "subagent":
@@ -2811,6 +3020,8 @@ def scan_rollouts(
 
 
 def completion_label(record: dict[str, Any]) -> str:
+    if record.get("terminal_error_kind"):
+        return "error"
     goal = str(record.get("goal_status", "")).strip().lower()
     labels = {
         "blocked": "blocked",
@@ -2881,9 +3092,13 @@ def ntfy_payload(runtime: Runtime, record: dict[str, Any], config: dict[str, Any
     if thread_id:
         metadata.append(f"#{thread_id}")
     context = " · ".join(metadata)
+    if record.get("terminal_error_kind"):
+        context = ""
 
     summary = ""
-    if config["include_message"]:
+    if record.get("terminal_error_kind"):
+        summary = "Codex stopped with an error."
+    elif config["include_message"]:
         raw_message = obj_value(event, "last-assistant-message", "last_assistant_message", default="")
         if not config["markdown"]:
             raw_message = markdown_to_plain_text(raw_message)
@@ -2921,7 +3136,7 @@ def ntfy_payload(runtime: Runtime, record: dict[str, Any], config: dict[str, Any
                         "clear": True,
                     }
                 ]
-    if record.get("completion_event_type") == "turn_aborted" or record.get("goal_status") == "blocked":
+    if record.get("terminal_error_kind") or record.get("completion_event_type") == "turn_aborted" or record.get("goal_status") == "blocked":
         payload["tags"] = ["warning"]
     elif config["tags"]:
         payload["tags"] = config["tags"]
@@ -3397,6 +3612,10 @@ def worker(
                             continue
                 retry_after: float | None = None
                 try:
+                    if codex_pre_send_superseded(runtime, record, config):
+                        write_suppressed_receipt(runtime, record, "superseded")
+                        runtime.log(f"suppressed obsolete committed event key={record['key'][:12]}")
+                        continue
                     attention_reason = _attention_completion_gate(runtime, record, config)
                     if attention_reason == "attention-pause":
                         write_suppressed_receipt(runtime, record, attention_reason)
