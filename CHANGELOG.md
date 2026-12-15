@@ -19,6 +19,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Restructured the README around the demo and quick start, and moved advanced
   setup, configuration and diagnostics to a dedicated reference.
 
+## [2.6.1] - 2026-12-15
+
+### Fixed
+
+- Codex terminal errors can produce a warning even when no final assistant text was written. The alert does not include raw provider error text.
+- An old, non-running Codex goal no longer labels a later, unrelated successful turn as blocked when their timestamps establish that they belong to different turns.
+- Strict-mode Codex delivery checks for newer work in the same chat before the first send. Proven obsolete completions are suppressed without dropping unrelated chats or retrying an already accepted message.
+- Avoid repeated expensive checks of already-notified questions whose resolution cannot be established from the current transcript snapshot.
+
 ## [2.6.0] - 2026-11-11
 
 ### Added

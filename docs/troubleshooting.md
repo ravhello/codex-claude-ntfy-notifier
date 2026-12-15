@@ -176,7 +176,7 @@ With `goal_aware: true`, `active` blocks notification. Other observed statuses, 
 
 These terminal states still control whether a task is running, but since version 2.4.2 the notification title deliberately omits lifecycle status to save space. The title identifies only the task or project.
 
-The notifier reads only the goal status. If a stale upstream goal is permanently `active`, correct/finish the task state. Setting `goal_aware: false` is possible but weakens the final-only guarantee.
+The notifier reads the goal status and its update time, when available, without reading the goal objective. A blocked status left by an older turn is not applied to a later successful response when the timestamps show they are unrelated. If an upstream goal remains permanently `active`, correct or finish the task state. Setting `goal_aware: false` is possible but weakens the final-only guarantee.
 
 ### A child appears stuck
 
