@@ -1959,6 +1959,14 @@ function Sanitize-NotificationText {
 $script:RolloutProbeCache = @{}
 $MaxFallbackRolloutLineBytes = 8 * 1024 * 1024
 $Utf8StrictNoBom = [Text.UTF8Encoding]::new($false, $true)
+$ast = [Management.Automation.Language.Parser]::ParseFile($env:CODEX_NTFY_TEST_NOTIFIER, [ref]$null, [ref]$null)
+foreach ($name in @('Get-CodexTerminalErrorKind', 'Get-LifecycleTimestampUnixMs')) {
+  $definitions = @($ast.FindAll({ param($node)
+    $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
+  }, $true))
+  if ($definitions.Count -ne 1) { throw "incremental probe dependency unavailable: $name" }
+  . ([scriptblock]::Create($definitions[0].Extent.Text))
+}
 Invoke-Expression $notifier.Substring($start, $end - $start)
 $privateProbe = Update-RolloutProbe -Path $env:CODEX_NTFY_TEST_ROLLOUT -IncludeMessage $false
 $privateState = $privateProbe.state
