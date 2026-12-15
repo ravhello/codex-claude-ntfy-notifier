@@ -3092,6 +3092,8 @@ def ntfy_payload(runtime: Runtime, record: dict[str, Any], config: dict[str, Any
     if thread_id:
         metadata.append(f"#{thread_id}")
     context = " · ".join(metadata)
+    if record.get("terminal_error_kind"):
+        context = ""
 
     summary = ""
     if record.get("terminal_error_kind"):
