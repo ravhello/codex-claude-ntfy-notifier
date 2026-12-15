@@ -1906,7 +1906,9 @@ $partialValues = [CodexNtfyWinSqlite]::ScanLifecycleSummary(
         )
         self.assertEqual(result.returncode, 0, msg=f"stdout={result.stdout}\nstderr={result.stderr}")
         summary = json.loads(result.stdout)
-        self.assertEqual(summary["count"], 23)
+        # The eight added fields carry bounded terminal-error and goal/turn
+        # provenance, never transcript content. The original indexes remain.
+        self.assertEqual(summary["count"], 31)
         self.assertEqual(summary["candidate_type"], "task_complete")
         self.assertEqual(summary["candidate_has_user"], "1")
         self.assertEqual(summary["open_later_turn"], open_turn)
@@ -1914,7 +1916,7 @@ $partialValues = [CodexNtfyWinSqlite]::ScanLifecycleSummary(
         self.assertFalse(summary["contains_history"])
         self.assertEqual(summary["candidate_message_utf16_length"], 8_191)
         self.assertFalse(summary["candidate_message_has_replacement"])
-        self.assertEqual(summary["private_count"], 23)
+        self.assertEqual(summary["private_count"], 31)
         self.assertFalse(summary["private_contains_message"])
         self.assertEqual(summary["partial_count"], 23)
         self.assertEqual(summary["partial_incomplete"], "1")
