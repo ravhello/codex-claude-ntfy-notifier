@@ -361,7 +361,7 @@ class ModernUserEvidenceTests(unittest.TestCase):
         for case, observed in zip(self.cases, results):
             with self.subTest(case=case["name"]):
                 self.assertEqual(observed["name"], case["name"])
-                self.assertEqual(observed["cold_summary_count"], 23, observed)
+                self.assertEqual(observed["cold_summary_count"], 31, observed)
                 self.assertTrue(observed["incremental_ok"], observed)
                 self.assertEqual(observed["cold_has_user"], case["expected"], observed)
                 self.assertEqual(observed["incremental_has_user"], case["expected"], observed)
