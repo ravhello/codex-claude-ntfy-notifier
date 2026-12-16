@@ -19,6 +19,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Restructured the README around the demo and quick start, and moved advanced
   setup, configuration and diagnostics to a dedicated reference.
 
+## [2.6.2] - 2026-12-16
+
+### Fixed
+
+- When a successful Codex completion signal omits its preview, use the beginning of the verified final response from the same turn if `include_message` is enabled. No additional notifications are sent; existing preview limits and privacy settings still apply.
+
 ## [2.6.1] - 2026-12-15
 
 ### Fixed
