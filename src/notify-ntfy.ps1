@@ -6008,10 +6008,11 @@ function Invoke-PendingRecordCommit {
     [string]$Path,
     [object]$Record,
     [switch]$Promote,
-    [string]$FinalPreview = ''
+    [string]$FinalPreview = '',
+    [string]$FinalPreviewOriginalPath = ''
   )
   return Invoke-WithRecordMutationLock -Key ([string]$Record.key) -Action {
-    param($lockedPath, $incomingRecord, $shouldPromote, $recoveredPreview)
+    param($lockedPath, $incomingRecord, $shouldPromote, $recoveredPreview, $previewOriginalPath)
     if (-not (Test-Path -LiteralPath $lockedPath)) {
       return [pscustomobject]@{ status = 'missing' }
     }
@@ -6039,7 +6040,7 @@ function Invoke-PendingRecordCommit {
       [string](Get-ObjectValue $canonical 'turn_id' '') -ceq [string]$incomingRecord.turn_id -and
       [string](Get-ObjectValue $canonical 'session_codex_home' '') -ceq [string](Get-ObjectValue $incomingRecord 'session_codex_home' '') -and
       [string](Get-ObjectValue $canonical 'session_sqlite_home' '') -ceq [string](Get-ObjectValue $incomingRecord 'session_sqlite_home' '') -and
-      ([string]::IsNullOrWhiteSpace($canonicalPath) -or [string]::Equals($canonicalPath, $incomingPath, [StringComparison]::OrdinalIgnoreCase)) -and
+      $canonicalPath -ceq [string]$previewOriginalPath -and
       -not [string]::IsNullOrWhiteSpace($incomingPath) -and
       [string](Get-ObjectValue $incomingRecord 'completion_event_type' '') -ceq 'task_complete' -and
       [string](Get-ObjectValue $incomingRecord 'gate_reason' '') -ceq 'thread-idle' -and
@@ -6070,7 +6071,7 @@ function Invoke-PendingRecordCommit {
     }
     [void](Move-QueueRecord -SourcePath $lockedPath -DestinationDirectory $OutboxDir -Record $writeRecord)
     return [pscustomobject]@{ status = 'promoted' }
-  } -Arguments @($Path, $Record, [bool]$Promote, $FinalPreview)
+  } -Arguments @($Path, $Record, [bool]$Promote, $FinalPreview, $FinalPreviewOriginalPath)
 }
 
 function Get-ClaudeSessionCommitDisposition {
@@ -6108,11 +6109,12 @@ function Commit-PendingRecord {
     [string]$Path,
     [object]$Record,
     [switch]$Promote,
-    [string]$FinalPreview = ''
+    [string]$FinalPreview = '',
+    [string]$FinalPreviewOriginalPath = ''
   )
 
   if ([string](Get-ObjectValue $Record 'provider' 'codex') -ne 'claude') {
-    return Invoke-PendingRecordCommit -Path $Path -Record $Record -Promote:$Promote -FinalPreview $FinalPreview
+    return Invoke-PendingRecordCommit -Path $Path -Record $Record -Promote:$Promote -FinalPreview $FinalPreview -FinalPreviewOriginalPath $FinalPreviewOriginalPath
   }
   $sessionInfo = Get-ClaudeSessionStateInfo -SessionId ([string](Get-ObjectValue $Record 'thread_id' ''))
   if ($null -eq $sessionInfo) {
@@ -6308,6 +6310,9 @@ function Process-PendingCandidates {
     }
     $promote = $true
     $gate = $null
+    # Keep the exact original queue spelling for preview CAS. The attested
+    # current DB path can use an equivalent short/long alias, or a resumed path.
+    $finalPreviewOriginalPath = [string](Get-ObjectValue $record 'candidate_rollout_path' '')
     for ($confirmation = 1; $confirmation -le 2; $confirmation++) {
       # The second pass is the final epoch check. It happens while the record is
       # still pending, immediately before the durable move into the outbox.
@@ -6387,7 +6392,7 @@ function Process-PendingCandidates {
         Start-Sleep -Milliseconds ([Math]::Min(10000, $testPromoteDelayMs))
       }
     }
-    $commit = Commit-PendingRecord -Path $file.FullName -Record $record -Promote -FinalPreview ([string](Get-ObjectValue $gate 'finalPreview' ''))
+    $commit = Commit-PendingRecord -Path $file.FullName -Record $record -Promote -FinalPreview ([string](Get-ObjectValue $gate 'finalPreview' '')) -FinalPreviewOriginalPath $finalPreviewOriginalPath
     if ($commit.status -in @('promoted', 'already-promoted')) {
       Write-RuntimeLog "idle candidate promoted key=$($record.key.Substring(0, 12)) reason=$($gate.reason)"
     } elseif ($commit.status -in @('stop-won', 'stale-snapshot')) {

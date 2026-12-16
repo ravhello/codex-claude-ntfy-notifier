@@ -183,6 +183,57 @@ class CompletionPreviewTests(unittest.TestCase):
                     self.worker(fixture, implementation)
                     self.assertEqual(len(self.payloads(fixture)), 1)
 
+    @unittest.skipUnless(HAS_PS, "Windows short-path identity regression")
+    def test_watcher_first_short_alias_index_preserves_preview_after_empty_stop(self):
+        import ctypes
+        from ctypes import wintypes
+
+        fixture = self.fixture()
+        canonical = fixture.temp.resolve(strict=True)
+        get_short_path = ctypes.WinDLL("kernel32", use_last_error=True).GetShortPathNameW
+        get_short_path.argtypes = (wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD)
+        get_short_path.restype = wintypes.DWORD
+        capacity = get_short_path(str(canonical), None, 0)
+        if capacity <= 0:
+            self.skipTest(f"GetShortPathNameW cannot provide an owned fixture alias: {ctypes.get_last_error()}")
+        buffer = ctypes.create_unicode_buffer(capacity)
+        length = get_short_path(str(canonical), buffer, capacity)
+        if not 0 < length < capacity:
+            self.skipTest(f"GetShortPathNameW cannot read the owned fixture alias: {ctypes.get_last_error()}")
+        alias = Path(buffer.value)
+        if str(alias).casefold() == str(canonical).casefold():
+            self.skipTest("The fixture volume does not expose a distinct 8.3 alias")
+        self.assertEqual(alias.resolve(strict=True), canonical)
+        # Reproduce hosted Windows TEMP=...\RUNNER~1 rather than inventing a
+        # path string. The index/Stop retain the alias, while Get-Item expands
+        # the watcher candidate to FileInfo.FullName for the very same file.
+        fixture.temp = alias
+        fixture.codex_home = alias / "codex-home"
+        fixture.state = alias / "state"
+        fixture.config = alias / "ntfy-config.json"
+        fixture.state_database = fixture.codex_home / "state_5.sqlite"
+        fixture.env.update(CODEX_HOME=str(fixture.codex_home), CODEX_NTFY_CONFIG=str(fixture.config),
+                           CODEX_NTFY_STATE_DIR=str(fixture.state))
+        thread, turn, path, started = self.create_turn(fixture)
+        self.complete(path, turn, started)
+        self.scan(fixture, "powershell")
+        pending_paths = list((fixture.state / "pending").glob("*.json"))
+        self.assertEqual(len(pending_paths), 1)
+        watcher = json.loads(read_text_shared_delete(pending_paths[0]))
+        watcher_path = Path(watcher["candidate_rollout_path"])
+        self.assertEqual(watcher_path.resolve(strict=True), path.resolve(strict=True))
+        self.assertNotEqual(str(watcher_path).casefold(), str(path).casefold(),
+                            "the regression must exercise distinct spellings of the same real file")
+        self.ingest(fixture, "powershell", thread, turn)
+        overwritten = json.loads(read_text_shared_delete(pending_paths[0]))
+        self.assertEqual(overwritten["event"]["last-assistant-message"], "")
+        self.assertEqual(overwritten["candidate_rollout_path"], watcher["candidate_rollout_path"])
+        self.worker(fixture, "powershell")
+        payloads = self.payloads(fixture)
+        self.assertEqual(len(payloads), 1)
+        self.assertIn(FINAL, payloads[0]["message"])
+        self.assertEqual(payloads[0]["tags"], ["white_check_mark"])
+
     def test_adjacent_distinct_turn_preview_never_leaks_into_current_turn(self):
         for implementation in self.implementations():
             with self.subTest(implementation=implementation):
