@@ -36,7 +36,7 @@ except ImportError:  # Windows fallback, useful for validation and Windows SSH h
     import msvcrt
 
 
-VERSION = "2.6.1"
+VERSION = "2.6.2"
 MAX_NTFY_MESSAGE_BYTES = 3500
 SYNTHETIC_TEST_THREAD_ID = "00000000-0000-4000-8000-000000000001"
 CHATGPT_TASK_URL_PREFIX = "https://chatgpt.com/codex/tasks/"
@@ -1692,6 +1692,7 @@ def _attention_can_revive(runtime: Runtime, record: dict[str, Any], receipt: Any
 
 
 def update_idle_probe(runtime: Runtime, record: dict[str, Any], include_message: bool) -> dict[str, Any]:
+    include_message = include_message and record.get("include_message", True) is True
     previous = record.get("idle_probe") if isinstance(record.get("idle_probe"), dict) else {}
     thread_id = str(record.get("thread_id", ""))
     rollout = find_rollout(
@@ -1737,6 +1738,16 @@ def update_idle_probe(runtime: Runtime, record: dict[str, Any], include_message:
     previous_offset = int(previous.get("offset", 0) or 0) if same_rollout else 0
     candidate_turn = str(record.get("turn_id", ""))
     current_turn = last_lifecycle_turn_id if last_lifecycle == "task_started" else ""
+    event = record.get("event") if isinstance(record.get("event"), dict) else {}
+    existing_preview = obj_value(event, "last-assistant-message", "last_assistant_message", default="")
+    missing_preview = not isinstance(existing_preview, str) or not existing_preview.strip()
+    needs_preview_binding = include_message and missing_preview
+    preview_snapshot = previous.get("preview_snapshot", []) if same_rollout and include_message else []
+    preview_header_matches = False
+    preview_capture_allowed = include_message
+    if needs_preview_binding and previous_offset == 0:
+        latest_terminal_message = ""
+        preview_snapshot = []
     details = {
         name: previous.get(name, default) if same_rollout else default
         for name, default in (("candidate_started_unix_ms", 0), ("candidate_terminal_unix_ms", 0),
@@ -1747,6 +1758,20 @@ def update_idle_probe(runtime: Runtime, record: dict[str, Any], include_message:
     try:
         with rollout.open("rb") as handle:
             stat = os.fstat(handle.fileno())
+            snapshot_identity = [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns]
+            if needs_preview_binding and previous_offset > 0:
+                # Conditional metadata-only read on the already-open handle.
+                # Never turn a privacy/cache repair into a history re-scan.
+                header = handle.readline(ATTENTION_MAX_HEADER_BYTES + 1)
+                with contextlib.suppress(ValueError, UnicodeError, AttributeError):
+                    envelope = json.loads(header.decode("utf-8-sig", errors="strict"))
+                    meta = envelope.get("payload") if envelope.get("type") == "session_meta" else None
+                    preview_header_matches = (len(header) <= ATTENTION_MAX_HEADER_BYTES and header.endswith(b"\n") and
+                                               isinstance(meta, dict) and meta.get("id") == thread_id)
+                preview_capture_allowed = preview_header_matches
+                if not preview_header_matches or preview_snapshot != snapshot_identity:
+                    latest_terminal_message = ""
+                    preview_snapshot = []
             if previous_offset < 0 or previous_offset > stat.st_size:
                 previous_offset = 0
                 last_lifecycle = ""
@@ -1760,6 +1785,7 @@ def update_idle_probe(runtime: Runtime, record: dict[str, Any], include_message:
                 latest_terminal_end_offset = 0
                 latest_terminal_timestamp = ""
                 rollout_goal_status = ""
+                preview_snapshot = []
                 details = {name: "" if isinstance(value, str) else 0 for name, value in details.items()}
                 invalid_lifecycle = False
             snapshot_size = stat.st_size
@@ -1786,6 +1812,7 @@ def update_idle_probe(runtime: Runtime, record: dict[str, Any], include_message:
                         "candidate_final_message": candidate_final_message,
                         "candidate_completion_end_offset": candidate_completion_end_offset,
                         "latest_terminal_message": latest_terminal_message,
+                        "preview_snapshot": preview_snapshot,
                         "latest_terminal_event_type": latest_terminal_event_type,
                         "latest_terminal_end_offset": latest_terminal_end_offset,
                         "latest_terminal_timestamp": latest_terminal_timestamp,
@@ -1829,6 +1856,7 @@ def update_idle_probe(runtime: Runtime, record: dict[str, Any], include_message:
             "candidate_final_message": candidate_final_message,
             "candidate_completion_end_offset": candidate_completion_end_offset,
             "latest_terminal_message": latest_terminal_message,
+            "preview_snapshot": preview_snapshot,
             "latest_terminal_event_type": latest_terminal_event_type,
             "latest_terminal_end_offset": latest_terminal_end_offset,
             "latest_terminal_timestamp": latest_terminal_timestamp,
@@ -1840,6 +1868,20 @@ def update_idle_probe(runtime: Runtime, record: dict[str, Any], include_message:
         }
         record["idle_probe"] = probe
         return probe
+
+    if include_message and previous_offset == 0:
+        # This header is already part of the existing snapshot read, including
+        # when a watcher supplied a nonempty preview before an empty Stop.
+        first_end = complete_bytes.find(b"\n", 0, ATTENTION_MAX_HEADER_BYTES + 1)
+        first_line = complete_bytes[:first_end] if first_end >= 0 else b""
+        with contextlib.suppress(ValueError, UnicodeError, AttributeError):
+            envelope = json.loads(first_line.decode("utf-8-sig", errors="strict")) if len(first_line) <= ATTENTION_MAX_HEADER_BYTES else None
+            meta = envelope.get("payload") if isinstance(envelope, dict) and envelope.get("type") == "session_meta" else None
+            preview_header_matches = isinstance(meta, dict) and meta.get("id") == thread_id
+        preview_capture_allowed = preview_header_matches
+        if not preview_header_matches:
+            latest_terminal_message = ""
+            preview_snapshot = []
 
     line_offset = previous_offset
     for raw_line in complete_bytes.splitlines(keepends=True):
@@ -1906,9 +1948,10 @@ def update_idle_probe(runtime: Runtime, record: dict[str, Any], include_message:
                 )
                 latest_terminal_message = (
                     sanitize(raw_terminal_message, 4000, preserve_lines=True)
-                    if include_message
+                    if preview_capture_allowed
                     else ""
                 )
+                preview_snapshot = snapshot_identity if preview_header_matches and latest_terminal_message else []
                 latest_terminal_end_offset = line_offset
                 latest_terminal_timestamp = str(envelope.get("timestamp", ""))
             if event_turn == candidate_turn and event_type in ("task_complete", "turn_aborted"):
@@ -1941,6 +1984,9 @@ def update_idle_probe(runtime: Runtime, record: dict[str, Any], include_message:
             details["goal_updated_unix_ms"] = event_timestamp_unix_ms(envelope.get("timestamp"))
 
     status = "busy" if last_lifecycle == "task_started" else "idle" if last_lifecycle in ("task_complete", "turn_aborted") else "unknown"
+    if needs_preview_binding and (snapshot_changed or incomplete_tail or invalid_lifecycle):
+        latest_terminal_message = ""
+        preview_snapshot = []
     if candidate_completion_end_offset > 0:
         record["rollout_identity"] = str(rollout)
         record["completion_end_offset"] = candidate_completion_end_offset
@@ -1957,6 +2003,7 @@ def update_idle_probe(runtime: Runtime, record: dict[str, Any], include_message:
         "candidate_final_message": candidate_final_message,
         "candidate_completion_end_offset": candidate_completion_end_offset,
         "latest_terminal_message": latest_terminal_message,
+        "preview_snapshot": preview_snapshot,
         "latest_terminal_event_type": latest_terminal_event_type,
         "latest_terminal_end_offset": latest_terminal_end_offset,
         "latest_terminal_timestamp": latest_terminal_timestamp,
@@ -2104,6 +2151,53 @@ def technical_suppression_reason(record: dict[str, Any], config: dict[str, Any])
     if not bool(probe.get("candidate_final_message", False)):
         return "technical-turn"
     return ""
+
+
+def hydrate_completion_preview(runtime: Runtime, record: dict[str, Any], config: dict[str, Any]) -> bool:
+    """Fill only a missing successful preview from the exact attested turn.
+
+    Reuse the final idle probe: no transcript scan or lifecycle re-gate belongs
+    here. A cache privacy/path repair must never reset completion authority.
+    """
+    if (not config.get("include_message", False) or record.get("include_message", True) is not True or
+            record.get("terminal_error_kind") or record.get("notification_kind") == "attention" or
+            str(record.get("goal_status") or "") not in ("", "complete")):
+        return False
+    event = record.get("event")
+    if not isinstance(event, dict):
+        return False
+    existing_preview = obj_value(event, "last-assistant-message", "last_assistant_message", default="")
+    if isinstance(existing_preview, str) and existing_preview.strip():
+        return False
+    probe = record.get("idle_probe")
+    if (not isinstance(probe, dict) or probe.get("last_lifecycle") != "task_complete" or
+            probe.get("latest_terminal_event_type") != "task_complete" or
+            probe.get("last_lifecycle_turn_id") != record.get("turn_id") or
+            not probe.get("candidate_completed") or not probe.get("candidate_final_message") or
+            probe.get("snapshot_changed") or probe.get("incomplete_tail") or probe.get("invalid_lifecycle")):
+        return False
+    message = probe.get("latest_terminal_message")
+    snapshot = probe.get("preview_snapshot")
+    if not isinstance(message, str) or not message.strip() or not isinstance(snapshot, list) or len(snapshot) != 4 or any(type(v) is not int for v in snapshot):
+        return False
+    try:
+        path = Path(str(probe.get("rollout_path", "")))
+        info = path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or path.is_symlink() or
+                snapshot != [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]):
+            return False
+        sqlite_home = Path(str(record.get("session_sqlite_home") or record.get("session_codex_home") or runtime.sqlite_home))
+        indexed, indexed_path = sqlite_scalar(state_database_path(sqlite_home),
+            "SELECT rollout_path FROM threads WHERE id = ? LIMIT 1", str(record.get("thread_id", "")))
+        if indexed and indexed_path and os.path.normcase(os.path.abspath(indexed_path)) != os.path.normcase(os.path.abspath(path)):
+            # An explicitly indexed current incarnation wins over any historical
+            # filesystem fallback. Legacy unindexed files still need the exact
+            # session header proven by the existing snapshot reader above.
+            return False
+    except (OSError, ValueError, TypeError):
+        return False
+    event["last-assistant-message"] = sanitize(message, 4000, preserve_lines=True)
+    return True
 
 
 def codex_pre_send_superseded(runtime: Runtime, record: dict[str, Any], config: dict[str, Any]) -> bool:
@@ -2492,11 +2586,24 @@ def persist_pending_record(runtime: Runtime, path: Path, record: dict[str, Any])
         return True
 
 
-def promote_pending_record(runtime: Runtime, path: Path, record: dict[str, Any]) -> bool:
+def _preview_pending_snapshot(record: dict[str, Any]) -> dict[str, Any]:
+    names = ("key", "thread_id", "turn_id", "created_unix_ms", "source_event", "event", "origin",
+             "session_codex_home", "session_sqlite_home", "include_message", "session_classification",
+             "rollout_identity", "completion_end_offset")
+    return {"provider": record.get("provider", "codex"),
+            **{name: copy.deepcopy(record.get(name)) for name in names}}
+
+
+def promote_pending_record(runtime: Runtime, path: Path, record: dict[str, Any],
+                           preview_expected: dict[str, Any] | None = None) -> bool:
     with record_mutation_lock(runtime, str(record.get("key", ""))):
         if not path.exists():
             return False
         current = validate_record(read_json(path), record["key"])
+        if preview_expected is not None and _preview_pending_snapshot(current) != preview_expected:
+            # The preview was hydrated after the final gate. A newer same-key
+            # Stop/opt-out/path update must win; retry without deleting it.
+            return False
         if (
             str(current.get("source_event", "")) == "Stop"
             and str(record.get("source_event", "")) != "Stop"
@@ -2625,6 +2732,11 @@ def process_pending(runtime: Runtime, config: dict[str, Any], now_ms: int) -> in
             runtime.log(f"dead-letter invalid pending event key={path.stem[:12]}")
             continue
 
+        existing_preview = obj_value(record["event"], "last-assistant-message", "last_assistant_message", default="")
+        preview_expected = (_preview_pending_snapshot(record)
+                            if config.get("include_message", False) and record.get("include_message", True) is True and
+                            (not isinstance(existing_preview, str) or not existing_preview.strip()) else None)
+
         if (runtime.sent / path.name).exists():
             path.unlink(missing_ok=True)
             continue
@@ -2717,7 +2829,8 @@ def process_pending(runtime: Runtime, config: dict[str, Any], now_ms: int) -> in
             continue
 
         record["next_attempt_unix_ms"] = final_now_ms
-        if promote_pending_record(runtime, path, record):
+        hydrated = hydrate_completion_preview(runtime, record, config)
+        if promote_pending_record(runtime, path, record, preview_expected if hydrated else None):
             runtime.log(f"idle confirmed key={record['key'][:12]} reason={reason}")
     return next_due
 

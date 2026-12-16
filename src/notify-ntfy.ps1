@@ -32,7 +32,7 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$ScriptVersion = '2.6.1'
+$ScriptVersion = '2.6.2'
 $MaxNtfyMessageBytes = 3500
 $SyntheticTestThreadId = '00000000-0000-4000-8000-000000000001'
 $ChatGptTaskUrlPrefix = 'https://chatgpt.com/codex/tasks/'
@@ -4894,6 +4894,64 @@ function Invoke-SqliteRows {
   }
 }
 
+function Test-CodexPreviewSnapshotBinding {
+  param([object]$Record, [object]$State, [object]$Config)
+  $path = [string](Get-ObjectValue $Record 'candidate_rollout_path' '')
+  $stream = $null
+  try {
+    $before = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+    if ($before.PSIsContainer -or ($before.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        [int64]$before.Length -ne [int64]$State.offset -or
+        ([DateTimeOffset]$before.LastWriteTimeUtc).ToUnixTimeMilliseconds() -ne [int64]$State.modifiedUnixMs) { return $false }
+    $stream = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+    if ($stream.Length -ne $before.Length) { return $false }
+    $bytes = New-Object byte[] ([int][Math]::Min([int64]1048577, $stream.Length))
+    $read = 0; $newline = -1
+    while ($read -lt $bytes.Length -and $newline -lt 0) {
+      $count = $stream.Read($bytes, $read, [Math]::Min(4096, $bytes.Length - $read))
+      if ($count -le 0) { return $false }
+      $newline = [Array]::IndexOf($bytes, [byte]10, $read, $count)
+      $read += $count
+    }
+    if ($newline -lt 0 -or $newline -gt 1048576) { return $false }
+    $header = [Text.UTF8Encoding]::new($false, $true).GetString($bytes, 0, $newline).TrimStart([char]0xfeff) | ConvertFrom-Json -ErrorAction Stop
+    $after = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+    return [string](Get-ObjectValue $header 'type' '') -ceq 'session_meta' -and
+      [string](Get-ObjectValue (Get-ObjectValue $header 'payload') 'id' '') -ceq [string]$Record.thread_id -and
+      -not $after.PSIsContainer -and -not ($after.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+      $before.Length -eq $after.Length -and $before.LastWriteTimeUtc.Ticks -eq $after.LastWriteTimeUtc.Ticks -and $stream.Length -eq $before.Length
+  } catch { return $false } finally { if ($null -ne $stream) { $stream.Dispose() } }
+}
+
+function Get-CodexFinalCompletionPreview {
+  param([object]$Record, [object]$State, [object]$Config)
+  if ([string](Get-ObjectValue $Record 'provider' 'codex') -cne 'codex' -or -not [bool]$Config.includeMessage) { return '' }
+  $event = Get-ObjectValue $Record 'event'
+  if ($null -eq $event) { return '' }
+  $existing = if ($event -is [Collections.IDictionary]) { [string]$event['last-assistant-message'] }
+    else { [string](Get-FirstObjectValue $event @('last-assistant-message','last_assistant_message')) }
+  if (-not [string]::IsNullOrWhiteSpace($existing)) { return '' }
+  $turn = [string](Get-ObjectValue $Record 'turn_id' '')
+  if ([string]::IsNullOrWhiteSpace($turn) -or $null -eq $State -or
+      [string](Get-ObjectValue $Record 'completion_event_type' '') -cne 'task_complete' -or
+      -not [string]::IsNullOrWhiteSpace([string](Get-ObjectValue $Record 'terminal_error_kind' '')) -or
+      [string](Get-ObjectValue $Record 'goal_status' '') -cnotin @('','complete') -or
+      [bool](Get-ObjectValue $State 'snapshotChanged' $true) -or
+      [bool](Get-ObjectValue $State 'incompleteTail' $true) -or
+      [bool](Get-ObjectValue $State 'invalidLifecycle' $false)) { return '' }
+  if (-not $State.terminalTurns.ContainsKey($turn) -or -not $State.completedTurns.ContainsKey($turn) -or
+      -not $State.terminalEventTypes.ContainsKey($turn) -or $State.terminalEventTypes[$turn] -cne 'task_complete' -or
+      -not $State.terminalMessages.ContainsKey($turn) -or
+      [int64]$State.terminalTurns[$turn] -ne [int64](Get-ObjectValue $Record 'rollout_sequence' 0) -or
+      [string]$State.lastLifecycleType -cne 'task_complete' -or [string]$State.lastLifecycleTurnId -cne $turn) { return '' }
+  $recordPath = [string](Get-ObjectValue $Record 'candidate_rollout_path' '')
+  if ([string]::IsNullOrWhiteSpace($recordPath) -or
+      -not [string]::Equals($recordPath, [string]$State.path, [StringComparison]::OrdinalIgnoreCase)) { return '' }
+  $preview = Sanitize-NotificationText -Text ([string]$State.terminalMessages[$turn]) -MaxLength 4000 -PreserveLines
+  if ([string]::IsNullOrWhiteSpace($preview) -or -not (Test-CodexPreviewSnapshotBinding -Record $Record -State $State -Config $Config)) { return '' }
+  return $preview
+}
+
 function Test-RecordIdleGate {
   param(
     [object]$Record,
@@ -5277,7 +5335,12 @@ function Test-RecordIdleGate {
       return New-GateResult -State 'technical' -Reason 'technical-turn' -RetryAtUnixMs $now
     }
   }
-  return New-GateResult -State 'ready' -Reason 'thread-idle' -RetryAtUnixMs $now
+  # The Stop hook can carry no preview even though this exact terminal has
+  # already supplied it to the native/fallback probe. Reuse that attested text;
+  # never scan another message or turn, or perform a new read just for preview.
+  $ready = New-GateResult -State 'ready' -Reason 'thread-idle' -RetryAtUnixMs $now
+  $ready | Add-Member -NotePropertyName finalPreview -NotePropertyValue (Get-CodexFinalCompletionPreview -Record $Record -State $state -Config $Config)
+  return $ready
 }
 
 function Add-RolloutWatchEntry {
@@ -5944,10 +6007,12 @@ function Invoke-PendingRecordCommit {
   param(
     [string]$Path,
     [object]$Record,
-    [switch]$Promote
+    [switch]$Promote,
+    [string]$FinalPreview = '',
+    [string]$FinalPreviewOriginalPath = ''
   )
   return Invoke-WithRecordMutationLock -Key ([string]$Record.key) -Action {
-    param($lockedPath, $incomingRecord, $shouldPromote)
+    param($lockedPath, $incomingRecord, $shouldPromote, $recoveredPreview, $previewOriginalPath)
     if (-not (Test-Path -LiteralPath $lockedPath)) {
       return [pscustomobject]@{ status = 'missing' }
     }
@@ -5965,12 +6030,33 @@ function Invoke-PendingRecordCommit {
     if ($canonicalIsStop -and -not $incomingIsStop) {
       return [pscustomobject]@{ status = 'stop-won' }
     }
+    $canonicalPath = [string](Get-ObjectValue $canonical 'candidate_rollout_path' '')
+    $incomingPath = [string](Get-ObjectValue $incomingRecord 'candidate_rollout_path' '')
+    $canRepairPreview = [bool]$shouldPromote -and -not [string]::IsNullOrWhiteSpace($recoveredPreview) -and
+      -not [string]::IsNullOrWhiteSpace($canonicalRevision) -and $canonicalRevision -ceq $incomingRevision -and
+      [string](Get-ObjectValue $canonical 'provider' 'codex') -ceq 'codex' -and
+      [string](Get-ObjectValue $incomingRecord 'provider' 'codex') -ceq 'codex' -and
+      [string](Get-ObjectValue $canonical 'thread_id' '') -ceq [string]$incomingRecord.thread_id -and
+      [string](Get-ObjectValue $canonical 'turn_id' '') -ceq [string]$incomingRecord.turn_id -and
+      [string](Get-ObjectValue $canonical 'session_codex_home' '') -ceq [string](Get-ObjectValue $incomingRecord 'session_codex_home' '') -and
+      [string](Get-ObjectValue $canonical 'session_sqlite_home' '') -ceq [string](Get-ObjectValue $incomingRecord 'session_sqlite_home' '') -and
+      $canonicalPath -ceq [string]$previewOriginalPath -and
+      -not [string]::IsNullOrWhiteSpace($incomingPath) -and
+      [string](Get-ObjectValue $incomingRecord 'completion_event_type' '') -ceq 'task_complete' -and
+      [string](Get-ObjectValue $incomingRecord 'gate_reason' '') -ceq 'thread-idle' -and
+      [string]::IsNullOrWhiteSpace([string](Get-ObjectValue $incomingRecord 'terminal_error_kind' '')) -and
+      [string](Get-ObjectValue $incomingRecord 'goal_status' '') -cin @('','complete') -and
+      [string]::IsNullOrWhiteSpace([string](Get-FirstObjectValue $canonical.event @('last-assistant-message','last_assistant_message'))) -and
+      [string]::IsNullOrWhiteSpace([string](Get-FirstObjectValue $incomingRecord.event @('last-assistant-message','last_assistant_message')))
     $writeRecord = if ($canonicalIsStop) { $canonical } else { $incomingRecord }
     if ($canonicalIsStop) {
       foreach ($name in @('next_attempt_unix_ms', 'gate_reason', 'goal_status', 'completion_event_type', 'terminal_error_kind', 'candidate_started_unix_ms', 'candidate_terminal_unix_ms', 'active_descendants', 'descendant_unknown_since', 'candidate_rollout_path', 'rollout_sequence', 'claude_goal_state', 'claude_goal_marker')) {
         $property = $incomingRecord.PSObject.Properties[$name]
         if ($null -ne $property) { Set-RecordValue -Record $writeRecord -Name $name -Value $property.Value }
       }
+    }
+    if ($canRepairPreview) {
+      Set-RecordValue -Record $writeRecord.event -Name 'last-assistant-message' -Value (Sanitize-NotificationText -Text $recoveredPreview -MaxLength 4000 -PreserveLines)
     }
     if (-not [bool]$shouldPromote) {
       Write-JsonAtomic -Path $lockedPath -Value $writeRecord
@@ -5985,7 +6071,7 @@ function Invoke-PendingRecordCommit {
     }
     [void](Move-QueueRecord -SourcePath $lockedPath -DestinationDirectory $OutboxDir -Record $writeRecord)
     return [pscustomobject]@{ status = 'promoted' }
-  } -Arguments @($Path, $Record, [bool]$Promote)
+  } -Arguments @($Path, $Record, [bool]$Promote, $FinalPreview, $FinalPreviewOriginalPath)
 }
 
 function Get-ClaudeSessionCommitDisposition {
@@ -6022,11 +6108,13 @@ function Commit-PendingRecord {
   param(
     [string]$Path,
     [object]$Record,
-    [switch]$Promote
+    [switch]$Promote,
+    [string]$FinalPreview = '',
+    [string]$FinalPreviewOriginalPath = ''
   )
 
   if ([string](Get-ObjectValue $Record 'provider' 'codex') -ne 'claude') {
-    return Invoke-PendingRecordCommit -Path $Path -Record $Record -Promote:$Promote
+    return Invoke-PendingRecordCommit -Path $Path -Record $Record -Promote:$Promote -FinalPreview $FinalPreview -FinalPreviewOriginalPath $FinalPreviewOriginalPath
   }
   $sessionInfo = Get-ClaudeSessionStateInfo -SessionId ([string](Get-ObjectValue $Record 'thread_id' ''))
   if ($null -eq $sessionInfo) {
@@ -6222,6 +6310,9 @@ function Process-PendingCandidates {
     }
     $promote = $true
     $gate = $null
+    # Keep the exact original queue spelling for preview CAS. The attested
+    # current DB path can use an equivalent short/long alias, or a resumed path.
+    $finalPreviewOriginalPath = [string](Get-ObjectValue $record 'candidate_rollout_path' '')
     for ($confirmation = 1; $confirmation -le 2; $confirmation++) {
       # The second pass is the final epoch check. It happens while the record is
       # still pending, immediately before the durable move into the outbox.
@@ -6301,7 +6392,7 @@ function Process-PendingCandidates {
         Start-Sleep -Milliseconds ([Math]::Min(10000, $testPromoteDelayMs))
       }
     }
-    $commit = Commit-PendingRecord -Path $file.FullName -Record $record -Promote
+    $commit = Commit-PendingRecord -Path $file.FullName -Record $record -Promote -FinalPreview ([string](Get-ObjectValue $gate 'finalPreview' '')) -FinalPreviewOriginalPath $finalPreviewOriginalPath
     if ($commit.status -in @('promoted', 'already-promoted')) {
       Write-RuntimeLog "idle candidate promoted key=$($record.key.Substring(0, 12)) reason=$($gate.reason)"
     } elseif ($commit.status -in @('stop-won', 'stale-snapshot')) {
