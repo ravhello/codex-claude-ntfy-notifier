@@ -179,6 +179,8 @@ By default, the ntfy title contains only the project name; the single configured
 
 For a successful Codex completion, if the completion signal has no text and the idle check can verify the final response of that same turn, the notifier can recover its opening excerpt. It never uses progress messages or a different turn for this fallback.
 
+Claude Code's `StopFailure` signal means the turn ended with an API error. Its message is the provider's error text, not a final answer. The Windows notifier sends one generic warning instead, independent of the preview setting. It does not turn intermediate API retry records or partial assistant messages into notifications.
+
 Idle detection reads local Codex lifecycle metadata and read-only SQLite status fields. It queries goal **status**, not the goal objective. The rollout watcher persists path, offset, timestamps, and thread identity—not user prompt bodies. The notifier still needs local read access to Codex rollout files to identify lifecycle markers. With Claude enabled, a memory-bounded reverse scan finds only the newest relevant `goal_status` lifecycle attachment and stores its state plus opaque marker; it does not extract, store, log, or send the goal condition/reason.
 
 Read [Security and privacy](security-and-privacy.md) before enabling message content or copying credentials to remote hosts. Never attach raw config, rollout, database, state, backup, or log files to a public issue.
