@@ -2916,7 +2916,7 @@ function Get-ClaudeStopFailureTranscriptProof {
     # outside this prompt-sized bound is unknown, never historical authority.
     $snapshot = Read-AttentionSnapshot -TranscriptPath $TranscriptPath -Provider claude -MaxBytes 1048576
     if (-not $snapshot.ok) { return $unknown }
-    $nodes = @{}; $leaf = ''
+    $nodes = @{}; $leaf = ''; $latestRootOrder = -1
     foreach ($frame in $snapshot.frames) {
       if ($frame.invalid) { return $unknown }
       $entry = $frame.value; $type = [string](Get-ObjectValue $entry 'type' '')
@@ -2938,9 +2938,12 @@ function Get-ClaudeStopFailureTranscriptProof {
       if ([string](Get-ObjectValue $entry 'sessionId' '') -cne $SessionId -or -not (Test-AttentionGuid $id) -or
           $null -eq $parent -or ($null -ne $parent.Value -and -not (Test-AttentionGuid $parent.Value))) { return $unknown }
       if ($nodes.ContainsKey($id) -and $nodes[$id].hash -cne $frame.hash) { return $unknown }
-      $nodes[$id] = $frame; $leaf = $id
+      $nodes[$id] = $frame; $leaf = $id; $latestRootOrder = [int]$frame.order
     }
     if ([string]::IsNullOrWhiteSpace($leaf) -or -not $nodes.ContainsKey($leaf)) { return $unknown }
+    # A branch directive cannot resurrect an API error after later root work.
+    # Missing-ID terminal proof must still be the current physical root tip.
+    if ([int]$nodes[$leaf].order -ne $latestRootOrder) { return $unknown }
     $errorNode = $nodes[$leaf].value; $message = Get-ObjectValue $errorNode 'message'
     $transientProperty = $errorNode.PSObject.Properties['apiErrorIsTransient']
     if ([string](Get-ObjectValue $errorNode 'type' '') -cne 'assistant' -or
@@ -7431,7 +7434,7 @@ try {
         # Transcript publication is asynchronous. Retry only this narrowly
         # bound, missing-ID proof for a short wall-clock budget; explicit IDs
         # never pay this cost and no historical error can become authority.
-        $failureProofClock = [Diagnostics.Stopwatch]::StartNew()
+        $failureProofClock = New-Object Diagnostics.Stopwatch
         for ($failureProofAttempt = 0; $failureProofAttempt -lt 5; $failureProofAttempt++) {
           if ($failureProofAttempt -gt 0) {
             $failureProofRemaining = 1200 - $failureProofClock.ElapsedMilliseconds
@@ -7440,8 +7443,13 @@ try {
             if ($failureProofClock.ElapsedMilliseconds -ge 1200) { break }
           }
           $failureProof = Get-ClaudeStopFailureTranscriptProof -SessionId $sessionId -TranscriptPath $transcriptPath -SessionState $sessionState -HookError $failureKind
-          if ($failureProof.proven -or -not $failureProof.retryable -or $failureProofClock.ElapsedMilliseconds -ge 1200) { break }
-          if ($failureProofAttempt -eq 0) { Write-RuntimeLog 'Claude StopFailure waiting for current terminal transcript proof' }
+          if ($failureProof.proven -or -not $failureProof.retryable) { break }
+          if ($failureProofAttempt -eq 0) {
+            Write-RuntimeLog 'Claude StopFailure waiting for current terminal transcript proof'
+            # The publication grace follows the first bounded proof. A cold
+            # native-parser compile or diagnostic I/O cannot consume it first.
+            $failureProofClock.Start()
+          } elseif ($failureProofClock.ElapsedMilliseconds -ge 1200) { break }
         }
         $failureProofClock.Stop()
         if (-not $failureProof.proven) {

@@ -291,7 +291,7 @@ class ClaudeTerminalErrorTests(unittest.TestCase):
                  "missing-parent", "wrong-prompt", "old-error", "future-error", "sidechain",
                  "typed-sidechain", "system-retry-tail", "mismatched-error", "successful-tail",
                  "generic-system-api-error", "newer-user", "subagent-hook", "malformed-explicit", "unknown-leaf",
-                 "missing-stop-reason", "metadata-only-user")
+                 "missing-stop-reason", "metadata-only-user", "explicit-rewind-to-old-error")
         for case in cases:
             with self.subTest(case=case):
                 fixture = self.fixture()
@@ -337,9 +337,14 @@ class ClaudeTerminalErrorTests(unittest.TestCase):
                 elif case == "unknown-leaf":
                     append(transcript, [{"type": "last-prompt", "sessionId": session,
                         "leafUuid": str(uuid.uuid4()), "explicit": True}])
-                if case == "successful-tail":
-                    append(transcript, [node(session, str(uuid.uuid4()), terminal["uuid"], "assistant",
-                        [{"type": "text", "text": "Successfully recovered"}])])
+                if case in ("successful-tail", "explicit-rewind-to-old-error"):
+                    recovered = node(session, str(uuid.uuid4()), terminal["uuid"], "assistant",
+                                     [{"type": "text", "text": "Successfully recovered"}])
+                    recovered["message"]["stop_reason"] = "end_turn"
+                    append(transcript, [recovered])
+                    if case == "explicit-rewind-to-old-error":
+                        append(transcript, [{"type": "last-prompt", "sessionId": session,
+                            "leafUuid": terminal["uuid"], "explicit": True}])
                 elif case == "system-retry-tail":
                     append(transcript, [{"type": "system", "subtype": "api_error", "sessionId": session,
                         "uuid": str(uuid.uuid4()), "parentUuid": terminal["uuid"], "isSidechain": False,
