@@ -66,26 +66,6 @@ function Get-SettingsSddl {
   return $Acl.GetSecurityDescriptorSddlForm($sections)
 }
 
-function Test-EquivalentReplacementAcl {
-  param([Security.AccessControl.FileSecurity]$Actual, [Security.AccessControl.FileSecurity]$Expected)
-  if ((Get-SettingsSddl $Actual) -ceq (Get-SettingsSddl $Expected)) { return $true }
-  # NTFS ReplaceFile can normalize the destination's DACL bookkeeping from
-  # D: to D:AI even with identical inherited ACEs, owner, group, ACL order
-  # and protection. Ignore that one kernel flag only in replacement readback;
-  # every ACE byte and every other descriptor control flag must still agree.
-  if ($Actual.AreAccessRulesProtected -or $Expected.AreAccessRulesProtected) { return $false }
-  $left = [Security.AccessControl.RawSecurityDescriptor]::new($Actual.GetSecurityDescriptorBinaryForm(), 0)
-  $right = [Security.AccessControl.RawSecurityDescriptor]::new($Expected.GetSecurityDescriptorBinaryForm(), 0)
-  $flag = [int][Security.AccessControl.ControlFlags]::DiscretionaryAclAutoInherited
-  $difference = [int]$left.ControlFlags -bxor [int]$right.ControlFlags
-  if ($difference -ne $flag) { return $false }
-  $left.SetFlags([Security.AccessControl.ControlFlags]([int]$left.ControlFlags -band (-bnot $flag)))
-  $right.SetFlags([Security.AccessControl.ControlFlags]([int]$right.ControlFlags -band (-bnot $flag)))
-  $a = [byte[]]::new($left.BinaryLength); $left.GetBinaryForm($a, 0)
-  $b = [byte[]]::new($right.BinaryLength); $right.GetBinaryForm($b, 0)
-  return [Convert]::ToBase64String($a) -ceq [Convert]::ToBase64String($b)
-}
-
 function Set-SettingsAcl {
   param([string]$Path, [Security.AccessControl.FileSecurity]$Acl)
   # Native .NET APIs avoid a dependency on Get-Acl/Set-Acl autoload when
@@ -153,6 +133,65 @@ function Test-SettingsSnapshot {
     -not $Left.exists -or (
       [Convert]::ToBase64String($Left.bytes) -ceq [Convert]::ToBase64String($Right.bytes) -and
       (Get-SettingsSddl $Left.acl) -ceq (Get-SettingsSddl $Right.acl)))
+}
+
+function Write-SettingsStage {
+  param([string]$Path, [byte[]]$Bytes, [Security.AccessControl.FileSecurity]$Acl, [bool]$ExactAcl)
+  [void](Resolve-LocalPath $Path -AllowMissingLeaf)
+  $own = $false; $good = $false
+  try {
+    $stream = [IO.File]::Open($Path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    $own = $true
+    $stream.Dispose()
+    Set-SettingsAcl $Path $Acl
+    $expectedAcl = Get-SettingsAcl $Path
+    if (($ExactAcl -and (Get-SettingsSddl $expectedAcl) -cne (Get-SettingsSddl $Acl)) -or
+        (-not $ExactAcl -and -not $expectedAcl.AreAccessRulesProtected)) { throw 'Could not preserve a private settings ACL.' }
+    $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try { $stream.Write($Bytes, 0, $Bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
+    $expected = [pscustomobject]@{ exists = $true; bytes = $Bytes; acl = $expectedAcl }
+    if (-not (Test-SettingsSnapshot $expected (Get-SettingsBytes $Path))) { throw 'OpenClaude settings staging could not be verified.' }
+    $good = $true
+    return $expected
+  } finally { if ($own -and -not $good) { [IO.File]::Delete($Path) } }
+}
+
+function Initialize-SettingsRename {
+  if ($null -eq ([Management.Automation.PSTypeName]'CodexNtfy.OpenClaudeSettingsRename').Type) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+namespace CodexNtfy {
+    public static class OpenClaudeSettingsRename {
+        [DllImport("kernel32.dll", EntryPoint = "MoveFileExW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool MoveFileEx(string from, string to, int flags);
+
+        public static void Move(string from, string to, bool overwrite) {
+            const int WriteThrough = 0x8;
+            const int ReplaceExisting = 0x1;
+            if (!MoveFileEx(from, to, WriteThrough | (overwrite ? ReplaceExisting : 0))) {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+        }
+    }
+}
+'@
+  }
+}
+
+function Move-SettingsStageAtomically {
+  param([string]$Source, [string]$Target, [switch]$Overwrite)
+  # Same-directory, same-volume move only. Unlike ReplaceFile, MoveFileEx
+  # relocates the already-attested file and does not merge its DACL with the
+  # destination's descriptor. Never permit a cross-volume copy fallback.
+  [void](Resolve-LocalPath $Source)
+  [void](Resolve-LocalPath $Target -AllowMissingLeaf)
+  if ([IO.Path]::GetDirectoryName($Source) -ine [IO.Path]::GetDirectoryName($Target)) {
+    throw 'OpenClaude settings must be published from the same directory.'
+  }
+  [CodexNtfy.OpenClaudeSettingsRename]::Move($Source, $Target, [bool]$Overwrite)
 }
 
 function New-PrivateSettingsAcl {
@@ -339,36 +378,33 @@ try {
   if (-not $Uninstall) { Ensure-RuntimeHelper -Runtime $runtime }
   if ($original -ceq ($document | ConvertTo-Json -Depth 100 -Compress)) { return }
 
-  # Stage only with private/inherited-equivalent ACL, require the original to
-  # be unchanged, and verify both replacement bytes and recovered backup.
+  # Flush same-directory stages with verified ACLs before publishing. The
+  # independent exact backup must survive until replace/rollback readback.
   $suffix = [Guid]::NewGuid().ToString('N')
   $temp = Join-Path $homePath ".codex-ntfy-settings.$suffix.tmp"
   $backup = Join-Path $homePath ".codex-ntfy-settings.$suffix.bak"
-  $ownTemp = $false; $replaced = $false; $validated = $false
+  $ownTemp = $false; $ownBackup = $false; $replaced = $false; $validated = $false
   try {
-    $new = [IO.File]::Open($temp, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
-    $ownTemp = $true
-    $new.Dispose()
+    # Do not place cold C# compilation between the final read and rename.
+    Initialize-SettingsRename
     $acl = if ($before.exists) { $before.acl } else { New-PrivateSettingsAcl }
-    Set-SettingsAcl $temp $acl
-    $stagedSecurity = Get-SettingsAcl $temp
-    $stageAcl = Get-SettingsSddl $stagedSecurity
-    if (($before.exists -and $stageAcl -cne (Get-SettingsSddl $before.acl)) -or
-        (-not $before.exists -and -not $stagedSecurity.AreAccessRulesProtected)) { throw 'Could not preserve a private settings ACL.' }
     $payload = $utf8.GetBytes($result + [Environment]::NewLine)
-    $new = [IO.File]::Open($temp, [IO.FileMode]::Open, [IO.FileAccess]::Write, [IO.FileShare]::None)
-    try { $new.Write($payload, 0, $payload.Length); $new.Flush($true) } finally { $new.Dispose() }
+    $stage = Write-SettingsStage $temp $payload $acl $before.exists
+    $ownTemp = $true
+    if ($before.exists) {
+      [void](Write-SettingsStage $backup $before.bytes $before.acl $true)
+      $ownBackup = $true
+    }
     if (-not (Test-SettingsSnapshot $before (Get-SettingsBytes $settingsPath))) {
       throw 'OpenClaude settings changed during installation; nothing was overwritten.'
     }
-    if ($before.exists) { [IO.File]::Replace($temp, $settingsPath, $backup, $false) }
-    else { [IO.File]::Move($temp, $settingsPath) }
+    Move-SettingsStageAtomically -Source $temp -Target $settingsPath -Overwrite:$before.exists
     $replaced = $true
     $after = Get-SettingsBytes $settingsPath
     if (-not $after.exists -or [Convert]::ToBase64String($after.bytes) -cne [Convert]::ToBase64String($payload)) {
       throw 'OpenClaude settings replacement bytes could not be verified.'
     }
-    if (-not (Test-EquivalentReplacementAcl $after.acl $stagedSecurity)) { throw 'OpenClaude settings replacement ACL could not be verified.' }
+    if ((Get-SettingsSddl $after.acl) -cne (Get-SettingsSddl $stage.acl)) { throw 'OpenClaude settings replacement ACL could not be verified.' }
     if ($before.exists -and -not (Test-SettingsSnapshot $before (Get-SettingsBytes $backup))) {
       throw 'OpenClaude settings backup could not be verified.'
     }
@@ -379,29 +415,18 @@ try {
       if ($recovery.exists -and [Convert]::ToBase64String($recovery.bytes) -ceq [Convert]::ToBase64String($payload)) {
         if ($before.exists) {
           $restore = Join-Path $homePath ".codex-ntfy-settings.$suffix.restore"
-          $retired = Join-Path $homePath ".codex-ntfy-settings.$suffix.retired"
           $ownRestore = $false
           try {
-            # Keep the verified original backup until rollback has passed
-            # readback. The non-null ReplaceFile backup path also avoids PS5's
-            # null-to-empty conversion in its CLR string argument binder.
             if (-not (Test-SettingsSnapshot $before (Get-SettingsBytes $backup))) { throw 'Original OpenClaude settings backup has changed.' }
-            $restoreStream = [IO.File]::Open($restore, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+            [void](Write-SettingsStage $restore $before.bytes $before.acl $true)
             $ownRestore = $true
-            try { $restoreStream.Dispose() } finally { Set-SettingsAcl $restore $before.acl }
-            $restoreStream = [IO.File]::Open($restore, [IO.FileMode]::Open, [IO.FileAccess]::Write, [IO.FileShare]::None)
-            try { $restoreStream.Write($before.bytes, 0, $before.bytes.Length); $restoreStream.Flush($true) }
-            finally { $restoreStream.Dispose() }
             if (-not (Test-SettingsSnapshot $recovery (Get-SettingsBytes $settingsPath))) {
               throw 'OpenClaude settings changed during rollback; the original backup was preserved.'
             }
-            [IO.File]::Replace($restore, $settingsPath, $retired, $false)
-            $restored = Get-SettingsBytes $settingsPath
-            if (-not $restored.exists -or -not (Test-EquivalentReplacementAcl $restored.acl $before.acl) -or
-                [Convert]::ToBase64String($restored.bytes) -cne [Convert]::ToBase64String($before.bytes)) {
+            Move-SettingsStageAtomically -Source $restore -Target $settingsPath -Overwrite
+            if (-not (Test-SettingsSnapshot $before (Get-SettingsBytes $settingsPath))) {
               throw 'OpenClaude settings could not be re-attested after rollback; the original backup was preserved.'
             }
-            [IO.File]::Delete($retired)
             [IO.File]::Delete($backup)
           } finally {
             if ($ownRestore -and [IO.File]::Exists($restore)) { [IO.File]::Delete($restore) }
@@ -410,7 +435,7 @@ try {
         else { [IO.File]::Delete($settingsPath) }
       } elseif ($before.exists) { Write-Warning "Concurrent settings edit detected; the original backup was preserved at $backup." }
     }
-    if ($validated -and $before.exists) { [IO.File]::Delete($backup) }
+    if ($ownBackup -and ($validated -or -not $replaced)) { [IO.File]::Delete($backup) }
     if ($ownTemp -and [IO.File]::Exists($temp)) { [IO.File]::Delete($temp) }
   }
   if ($Uninstall) { Write-Output 'OpenClaude notifier hooks removed.' }
