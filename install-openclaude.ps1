@@ -73,12 +73,33 @@ function Set-SettingsAcl {
   # FileSecurity read from disk has no modified sections. Populate a new
   # descriptor so the native setter writes the DACL even when the source's
   # original ACL was already protected, as is common under .codex.
+  $current = Get-SettingsAcl $Path
+  if ((Get-SettingsSddl $current) -ceq (Get-SettingsSddl $Acl)) { return }
   $sections = if ($null -ne $Acl.GetOwner([Security.Principal.SecurityIdentifier])) {
     [Security.AccessControl.AccessControlSections]::Access -bor
       [Security.AccessControl.AccessControlSections]::Owner -bor [Security.AccessControl.AccessControlSections]::Group
   } else { [Security.AccessControl.AccessControlSections]::Access }
+  $descriptor = $Acl.GetSecurityDescriptorBinaryForm()
+  if (-not $Acl.AreAccessRulesProtected) {
+    # Windows inherits the staging file's ACEs from this same directory. Do
+    # not submit the inherited ACEs as explicit rules to the setter, which
+    # would re-inherit the parent ACEs and could duplicate/widen them. Only
+    # publish if the exact original descriptor is observed after staging.
+    $raw = [Security.AccessControl.RawSecurityDescriptor]::new($descriptor, 0)
+    if ($null -eq $raw.DiscretionaryAcl) { throw 'Refusing to copy an unrestricted settings ACL.' }
+    for ($i = $raw.DiscretionaryAcl.Count - 1; $i -ge 0; $i--) {
+      # Use the CLR indexer explicitly: PS5's collection index adapter can
+      # pass the enum or the ACE through an invalid implicit cast.
+      $ace = $raw.DiscretionaryAcl.get_Item($i)
+      if (([int]$ace.AceFlags -band [int][Security.AccessControl.AceFlags]::Inherited) -ne 0) {
+        $raw.DiscretionaryAcl.RemoveAce($i)
+      }
+    }
+    $descriptor = [byte[]]::new($raw.BinaryLength)
+    $raw.GetBinaryForm($descriptor, 0)
+  }
   $copy = [Security.AccessControl.FileSecurity]::new()
-  $copy.SetSecurityDescriptorBinaryForm($Acl.GetSecurityDescriptorBinaryForm(), $sections)
+  $copy.SetSecurityDescriptorBinaryForm($descriptor, $sections)
   if ($PSVersionTable.PSEdition -eq 'Core') {
     [IO.FileSystemAclExtensions]::SetAccessControl([IO.FileInfo]::new($Path), $copy)
   } else {
