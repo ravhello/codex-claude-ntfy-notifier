@@ -23,7 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- Opt-in Windows hooks for the interactive OpenClaude CLI. A matched transcript and the CLI's post-query idle hook confirm completion; genuine clarification questions keep a separate alert. Existing Codex and Claude Code hooks are unchanged.
+- Opt-in Windows notifications for OpenCode V2 via its native lifecycle plugin. Terminal root sessions use their verified final response; intermediate steps, tool output, retries and child sessions do not create completion alerts.
 
 ## [2.6.4] - 2026-12-17
 

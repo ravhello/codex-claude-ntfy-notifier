@@ -160,7 +160,7 @@ Select-String -Path "$HOME\.codex\hooks.json" -Pattern 'notify-ntfy' -ErrorActio
 
 Do not delete all of `hooks.json` and do not edit Codex’s hook trust store. A retained approval does not execute anything without a registered hook command; removing trust entries is outside this uninstall.
 
-If you opted in to OpenClaude, run `./install-openclaude.ps1 -Uninstall` before removing the Windows notifier scripts. Use the same `-OpenClaudeHome` and `-NotifierPath` as at setup if you used custom paths. This removes only the exact OpenClaude notifier hooks from that profile; it does not change the project's Stop overlay or delete its settings, history or credentials.
+If you opted in to OpenCode V2 on Windows, run `./install-opencode.ps1 -Uninstall` before removing the notifier. This only removes the installed notifier plugin, not your OpenCode configuration, credentials or conversations.
 
 #### Remove the optional Claude Code handlers
 
@@ -251,7 +251,6 @@ if ($CodexHome -ne $Expected) { throw "Unexpected Codex home: $CodexHome" }
 
 @(
   'notify-ntfy.ps1',
-  'openclaude-hooks.ps1',
   'watch-codex-ntfy.ps1',
   'watch-codex-ntfy-hidden.vbs',
   'install-remote-windows-target.ps1'
@@ -293,7 +292,6 @@ if ([IO.Path]::GetDirectoryName($Backup) -ne $BackupRoot -or -not (Test-Path -Li
 
 $Managed = @(
   'notify-ntfy.ps1',
-  'openclaude-hooks.ps1',
   'watch-codex-ntfy.ps1',
   'watch-codex-ntfy-hidden.vbs',
   'hooks.json',
