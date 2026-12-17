@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import ctypes
 from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import unittest
 import uuid
@@ -26,6 +28,20 @@ TITLE = "Titolo corrente della chat"
 
 def ident() -> str:
     return str(uuid.uuid4())
+
+
+def short_windows_path(path: Path) -> Path:
+    """Return a real existing 8.3 spelling when enabled on this NTFS volume."""
+    get_short = ctypes.WinDLL("kernel32", use_last_error=True).GetShortPathNameW
+    get_short.argtypes = (ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_ulong)
+    get_short.restype = ctypes.c_ulong
+    value = str(path)
+    required = get_short(value, None, 0)
+    if not required:
+        return path
+    result = ctypes.create_unicode_buffer(required)
+    length = get_short(value, result, required)
+    return Path(result.value) if 0 < length < required else path
 
 
 def append(path: Path, *records: dict) -> None:
@@ -364,7 +380,13 @@ class OpenClaudeHookTests(unittest.TestCase):
             owned = [handler for group in first["hooks"][event] for handler in group["hooks"]
                      if "-OpenClaudeHook" in handler["command"]]
             self.assertEqual(len(owned), 1, event)
-            self.assertIn(str(self.profile), owned[0]["command"], event)
+            command = shlex.split(owned[0]["command"])
+            registered_profile = Path(command[command.index("-OpenClaudeHome") + 1])
+            registered_runtime = Path(command[command.index("-File") + 1])
+            # Hosted Windows often gives tempfile RUNNER~1 while the
+            # installer expands the same directory to its long NTFS name.
+            self.assertTrue(registered_profile.samefile(self.profile), event)
+            self.assertTrue(registered_runtime.samefile(ROOT / "src" / "notify-ntfy.ps1"), event)
             self.assertIn("-ReadStdin", owned[0]["command"], event)
         self.assertTrue(any(group.get("matcher") == "idle_prompt|permission_prompt"
                             for group in first["hooks"]["Notification"]))
@@ -377,9 +399,16 @@ class OpenClaudeHookTests(unittest.TestCase):
             native = next(handler for group in first["hooks"]["UserPromptSubmit"] for handler in group["hooks"]
                           if "-OpenClaudeHook" in handler["command"])
             self.assertEqual(native["shell"], "bash")
-            common, _path = self.session()
+            common, path = self.session()
+            alias_profile = short_windows_path(self.profile)
+            self.assertTrue(alias_profile.samefile(self.profile))
+            # Exercise the native profile environment AND transcript path
+            # with a real alternate spelling when Windows assigns one.
+            relative = path.relative_to(self.profile)
+            native_env = {**self.fixture.env, "CLAUDE_CONFIG_DIR": str(alias_profile)}
+            common["transcript_path"] = str(alias_profile / relative)
             document = {**common, "hook_event_name": "UserPromptSubmit", "prompt": PRIVATE_PROMPT}
-            result = subprocess.run([str(git_bash), "-c", native["command"]], env=self.fixture.env,
+            result = subprocess.run([str(git_bash), "-c", native["command"]], env=native_env,
                                     capture_output=True, input=(json.dumps(document) + "\n").encode(), timeout=60)
             self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
             self.assertEqual(result.stdout.strip(), b"{}", result.stderr)

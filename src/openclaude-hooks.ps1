@@ -1,6 +1,25 @@
 # OpenClaude hook evidence. Loaded only by the explicit compatibility path.
 # No settings, network operations, or durable state are handled in this file.
 
+function Resolve-OpenClaudeProfileAlias {
+  param([string]$Path)
+  if ([string]::IsNullOrWhiteSpace($Path) -or $Path -notmatch '^[A-Za-z]:[\\/]' -or
+      $Path.Substring(2).Contains(':') -or $Path -match '(?:^|[\\/])\.{1,2}(?:[\\/]|$)') { return '' }
+  try {
+    # GetFullPath on Windows expands existing DOS 8.3 components. Attest every
+    # existing component first; never accept an alias implemented by a reparse
+    # point or an unresolved profile instead.
+    $current = $Path.TrimEnd('\','/')
+    while ($current.Length -gt 3) {
+      $attributes = [IO.File]::GetAttributes($current)
+      if (($attributes -band [IO.FileAttributes]::ReparsePoint) -or -not ($attributes -band [IO.FileAttributes]::Directory)) { return '' }
+      $current = [IO.Path]::GetDirectoryName($current)
+      if ([string]::IsNullOrWhiteSpace($current)) { return '' }
+    }
+    return [IO.Path]::GetFullPath($Path).TrimEnd('\','/')
+  } catch { return '' }
+}
+
 function Resolve-OpenClaudeHookTranscript {
   param([string]$TranscriptPath, [string]$SessionId, [string]$ProfileRoot, [switch]$AllowMissing)
   if (-not (Test-AttentionGuid $SessionId) -or [string]::IsNullOrWhiteSpace($ProfileRoot) -or
@@ -11,7 +30,8 @@ function Resolve-OpenClaudeHookTranscript {
     if ($ProfileRoot -notmatch '^[A-Za-z]:[\\/]' -or $TranscriptPath -notmatch '^[A-Za-z]:[\\/]' -or
         $ProfileRoot.Substring(2).Contains(':') -or $TranscriptPath.Substring(2).Contains(':') -or
         $ProfileRoot -match '(?:^|[\\/])\.{1,2}(?:[\\/]|$)' -or $TranscriptPath -match '(?:^|[\\/])\.{1,2}(?:[\\/]|$)') { return '' }
-    $profile = [IO.Path]::GetFullPath($ProfileRoot).TrimEnd('\', '/')
+    $profile = Resolve-OpenClaudeProfileAlias -Path $ProfileRoot
+    if ([string]::IsNullOrWhiteSpace($profile)) { return '' }
     $projectsRoot = (Join-Path $profile 'projects').TrimEnd('\', '/')
     $projects = $projectsRoot + '\'
     $full = [IO.Path]::GetFullPath($TranscriptPath)

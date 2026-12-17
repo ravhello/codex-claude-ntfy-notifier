@@ -7479,7 +7479,7 @@ function Import-OpenClaudeHookEvidence {
   . $helper
   # Imports from a function have a shorter lifetime than the next hook/worker
   # operation. Publish exactly the two reviewed entry points and their helpers.
-  foreach ($name in @('Resolve-OpenClaudeHookTranscript','Get-OpenClaudeHookMessageText','Test-OpenClaudeControlUser','Get-OpenClaudeTranscriptEvidence')) {
+  foreach ($name in @('Resolve-OpenClaudeProfileAlias','Resolve-OpenClaudeHookTranscript','Get-OpenClaudeHookMessageText','Test-OpenClaudeControlUser','Get-OpenClaudeTranscriptEvidence')) {
     $fn = Get-Command -Name $name -CommandType Function -ErrorAction Stop
     if ($fn.ScriptBlock.File -ine $item.FullName) { throw 'OpenClaude helper function did not resolve to the installed file.' }
     Set-Item -Path ('Function:script:' + $name) -Value $fn.ScriptBlock
@@ -7562,12 +7562,13 @@ function Invoke-OpenClaudeNotifyHook {
       $transcript -isnot [string] -or -not [string]::IsNullOrWhiteSpace([string](Get-ObjectValue $InputEvent 'agent_id' ''))) { return $false }
   $notice = Get-ObjectValue $InputEvent 'notification_type'
   if ($hook -ceq 'Notification' -and $notice -cnotin @('idle_prompt','permission_prompt')) { return $false }
-  $profile = [IO.Path]::GetFullPath($ProfileRoot).TrimEnd('\','/')
+  $profile = Resolve-OpenClaudeProfileAlias -Path $ProfileRoot
+  if ([string]::IsNullOrWhiteSpace($profile)) { return $false }
   # The configured root is a hook argument, not user-controlled JSON. A
   # clean/alternate executable profile may intentionally disable all hooks.
   $nativeProfile = [string]$env:CLAUDE_CONFIG_DIR
   if (-not [string]::IsNullOrWhiteSpace($nativeProfile) -and
-      -not [string]::Equals($profile, [IO.Path]::GetFullPath($nativeProfile).TrimEnd('\','/'), [StringComparison]::OrdinalIgnoreCase)) { return $false }
+      -not [string]::Equals($profile, (Resolve-OpenClaudeProfileAlias -Path $nativeProfile), [StringComparison]::OrdinalIgnoreCase)) { return $false }
   $path = Resolve-OpenClaudeHookTranscript -TranscriptPath $transcript -SessionId $session -ProfileRoot $profile -AllowMissing:($hook -ceq 'UserPromptSubmit')
   if ([string]::IsNullOrWhiteSpace($path)) { return $false }
   $statePath = Get-OpenClaudeHookStatePath -ProfileRoot $profile -SessionId $session
