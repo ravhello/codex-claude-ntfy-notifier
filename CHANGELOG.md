@@ -19,6 +19,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Restructured the README around the demo and quick start, and moved advanced
   setup, configuration and diagnostics to a dedicated reference.
 
+## [2.6.6] - 2026-12-18
+
+### Fixed
+
+- OpenCode untitled chats use the client's compact session label instead of the working directory. Failure alerts recheck the native terminal result after a brief settlement window so a successor execution does not produce a stale warning.
+- The OpenCode installer can upgrade a known plugin when explicitly given its previous SHA-256, while leaving unrelated plugins untouched.
+
 ## [2.6.5] - 2026-12-17
 
 ### Added

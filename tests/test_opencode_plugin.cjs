@@ -21,8 +21,15 @@ function native(type, seq, session = sid, fields = {}) {
 }
 
 function message(type, id, fields = {}) { return { type, id, ...fields } }
+function idleMessage(event, outcome) {
+  return message("idle", event.id.replace(/^evt_/, "msg_"), { outcome, time: { created: event.created },
+    ...(outcome === "failed" ? { error: { type: "provider.rate-limit", message: "PRIVATE_TERMINAL_DETAIL" } } : {}) })
+}
 function start(seq, session = sid) { return native("session.execution.started", seq, session) }
 function done(seq, session = sid) { return native("session.execution.succeeded", seq, session) }
+function failed(seq, session = sid) {
+  return native("session.execution.failed", seq, session, { error: { type: "provider.rate-limit", message: "PRIVATE_PROVIDER_DETAIL" } })
+}
 function step(seq, id, session = sid) { return native("session.step.started", seq, session, { assistantMessageID: id }) }
 function ended(seq, id, finish = "stop", session = sid) { return native("session.step.ended", seq, session, { assistantMessageID: id, finish }) }
 function text(seq, id, value, ordinal = 0, session = sid) { return native("session.text.ended", seq, session, { assistantMessageID: id, ordinal, text: value }) }
@@ -33,7 +40,7 @@ function realForm(fields = {}) {
 }
 function created(form) { return { type: "form.created", data: { form } } }
 
-async function fixture() {
+async function fixture(options = {}) {
   const { createOpenCodeNotifier } = await modulePromise
   const state = new Map()
   const history = new Map()
@@ -42,18 +49,20 @@ async function fixture() {
   const context = { session: {
     get: async ({ sessionID }) => state.get(sessionID),
     context: async ({ sessionID }) => history.get(sessionID),
+    wait: async () => {},
     form: { get: async ({ sessionID, formID }) => forms.get(`${sessionID}/${formID}`) },
   } }
   function settled(seq, { sessionID = sid, outcome = "succeeded", title = "Titolo corrente", busy = 1, parent } = {}) {
     state.set(sessionID, { id: sessionID, ...(parent ? { parentID: parent } : {}), title,
       outcome, location: { directory: cwd }, time: { busy: TIME + busy, idle: TIME + seq } })
   }
-  const notifier = createOpenCodeNotifier(context, async (notice) => { packets.push(notice); return true })
+  const notifier = createOpenCodeNotifier(context, async (notice) => { packets.push(notice); return true },
+    { failureGraceMs: 0, ...options })
   return { state, history, forms, packets, context, notifier, settled }
 }
 
 test("only execution success delivers the stopped model step opening once with current title", async () => {
-  const f = await fixture()
+  const f = await fixture({ failureGraceMs: 900, sleep: () => { throw new Error("success must not wait for failure grace") } })
   const n = f.notifier
   for (const event of [start(1), step(2, first), text(3, first, "Interim result never copied"), ended(4, first, "tool-calls"),
     step(5, last), text(6, last, "second paragraph", 1), text(7, last, "Risposta verificata è 汉字", 0), ended(8, last)]) {
@@ -89,12 +98,80 @@ test("native root execution failed yields generic input only and invalid termina
   const f = await fixture()
   const n = f.notifier
   f.settled(10, { outcome: "failed" })
-  const event = native("session.execution.failed", 10, sid, { error: { text: "never send raw provider error" } })
+  const event = failed(10)
+  f.history.set(sid, [idleMessage(event, "failed")])
   n.observe({ ...event, durable: { ...event.durable, aggregateID: child } })
   n.observe({ ...event, id: "not_a_valid_id" })
   n.observe(event)
   await n.drain()
   assert.deepEqual(f.packets, [{ kind: "failure", session_id: sid, event_id: event.id, title: "Titolo corrente", cwd, preview: "" }])
+})
+
+test("an immediate empty follow-up execution supersedes a failure before it is enqueued", async () => {
+  let markStarted
+  let release
+  const graceStarted = new Promise((resolve) => { markStarted = resolve })
+  const f = await fixture({ failureGraceMs: 900, sleep: (ms) => {
+    assert.equal(ms, 900)
+    return new Promise((resolve) => { release = resolve; markStarted() })
+  } })
+  const n = f.notifier
+  const original = failed(10)
+  n.observe(start(1))
+  f.settled(10, { outcome: "failed" })
+  f.history.set(sid, [idleMessage(original, "failed")])
+  n.observe(original)
+  try {
+    assert.equal(await Promise.race([graceStarted.then(() => "settling"), n.drain().then(() => "drained")]), "settling",
+      "the plugin must hold a failure before handing it to the durable sender")
+    assert.deepEqual(f.packets, [])
+    const emptyWake = start(11)
+    const emptySuccess = done(12)
+    emptyWake.created = original.created + 48
+    emptySuccess.created = original.created + 158
+    n.observe(emptyWake)
+    f.history.set(sid, [idleMessage(original, "failed"), idleMessage(emptySuccess, "succeeded")])
+    f.settled(168, { busy: 58 })
+    n.observe(emptySuccess)
+  } finally { release?.() }
+  await n.drain()
+  assert.deepEqual(f.packets, [], "a no-answer successor is neither a failure nor a completion notification")
+})
+
+test("authoritative newest idle suppresses a superseded failure even if its successor events were missed", async () => {
+  const f = await fixture()
+  const original = failed(10)
+  const emptySuccess = done(12)
+  emptySuccess.created = original.created + 191
+  f.settled(201, { busy: 45 })
+  f.history.set(sid, [idleMessage(original, "failed"), idleMessage(emptySuccess, "succeeded")])
+  f.notifier.observe(original)
+  await f.notifier.drain()
+  assert.deepEqual(f.packets, [])
+})
+
+test("a failed session without the exact persisted failed idle stays quiet", async () => {
+  const f = await fixture()
+  const original = failed(10)
+  f.settled(10, { outcome: "failed" })
+  f.history.set(sid, [idleMessage(failed(9), "failed")])
+  f.notifier.observe(original)
+  await f.notifier.drain()
+  assert.deepEqual(f.packets, [])
+})
+
+test("unnamed and timestamp-only titles use OpenCode's compact session label without leaking question content", async () => {
+  for (const title of [null, "New session - 2026-12-17T17:03:40.123Z", "Titolo è 漢"]) {
+    const f = await fixture({ failureGraceMs: 900, sleep: () => { throw new Error("questions must not wait for failure grace") } })
+    const form = realForm()
+    f.settled(4, { title })
+    f.forms.set(`${sid}/${form.id}`, form)
+    f.notifier.observe(created(form))
+    await f.notifier.drain()
+    assert.deepEqual(f.packets, [{ kind: "question", session_id: sid, event_id: form.id,
+      title: title === "Titolo è 漢" ? title : "New session", cwd, preview: "" }])
+    assert.doesNotMatch(JSON.stringify(f.packets), /never send these private questions/)
+  }
 })
 
 test("fresh context can bind exact persisted idle sentinel; never use older or newer text", async () => {

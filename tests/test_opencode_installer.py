@@ -1,5 +1,6 @@
 """The Windows OpenCode plugin installer touches only its exact global plugin."""
 
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -82,6 +83,54 @@ class OpenCodeInstallerTests(unittest.TestCase):
         self.assertFalse(self.plugin.exists())
         self.run_installer("-Uninstall", env=environment)
         self.assertFalse(target.exists())
+
+    def test_explicit_previous_digest_upgrades_once_and_preserves_exact_acl(self):
+        previous = b'export default { id: "codex-ntfy-notifier", setup() { /* prior release fixture */ } }\n'
+        self.plugin.write_bytes(previous)
+        authorized = hashlib.sha256(previous).hexdigest().upper()
+        digest_arg = ("-ExpectedPreviousPluginSha256", authorized)
+
+        def native_acl(command):
+            result = subprocess.run(
+                [str(PS), "-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop';" + command],
+                env={**self.env, "FIXTURE_PLUGIN": str(self.plugin)}, text=True, capture_output=True, timeout=60,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return result.stdout.strip()
+
+        read_acl = (
+            "$sections=[Security.AccessControl.AccessControlSections]::Access -bor "
+            "[Security.AccessControl.AccessControlSections]::Owner -bor [Security.AccessControl.AccessControlSections]::Group;"
+            "$acl=[IO.File]::GetAccessControl($env:FIXTURE_PLUGIN,$sections);"
+        )
+        dump_acl = "[Convert]::ToBase64String($acl.GetSecurityDescriptorBinaryForm());"
+        before_acl = native_acl(read_acl + dump_acl)
+        self.run_installer("-WhatIf", *digest_arg)
+        self.run_installer("-ExpectedPreviousPluginSha256", "0" * 64, expected=1)
+        self.run_installer("-Uninstall", *digest_arg, expected=1)
+        self.assertEqual(self.plugin.read_bytes(), previous)
+        self.assertEqual(native_acl(read_acl + dump_acl), before_acl)
+
+        # Match the ordinary deployed case where the plugin inherits the
+        # profile directory's ACL, then exercise the protected case below.
+        self.run_installer(*digest_arg)
+        self.assertEqual(self.plugin.read_bytes(), self.source_bytes)
+        self.assertEqual(native_acl(read_acl + dump_acl), before_acl)
+        self.plugin.write_bytes(previous)
+
+        # A non-default protected descriptor must survive exactly, rather
+        # than inheriting the directory's default ACL on the new file.
+        protected_acl = native_acl(
+            read_acl + "$acl.SetAccessRuleProtection($true,$true);[IO.File]::SetAccessControl($env:FIXTURE_PLUGIN,$acl);"
+            + read_acl + "if(-not $acl.AreAccessRulesProtected){throw 'fixture ACL did not become protected'};" + dump_acl
+        )
+        self.run_installer(*digest_arg)
+        self.assertEqual(self.plugin.read_bytes(), self.source_bytes)
+        self.assertEqual(native_acl(read_acl + dump_acl), protected_acl)
+        installed_time = self.plugin.stat().st_mtime_ns
+        self.run_installer(*digest_arg)
+        self.assertEqual(self.plugin.stat().st_mtime_ns, installed_time)
+        self.assertEqual(sorted(p.name for p in self.plugin.parent.iterdir()), [self.plugin.name, self.foreign.name])
 
     def test_refuses_linked_plugin_container_without_touching_target(self):
         elsewhere = self.root / "external directory"
