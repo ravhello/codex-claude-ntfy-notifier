@@ -27,9 +27,10 @@ $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($env:CACHE_NOTIFIER, [ref]$tokens, [ref]$errors)
 if ($errors.Count -gt 0) { throw ($errors | Out-String) }
 foreach ($name in @('Get-ObjectValue', 'Get-FirstObjectValue', 'Initialize-WinSqlite',
-    'Invoke-SqliteRow', 'Get-StateDatabasePath', 'Get-ThreadDatabaseInfo',
+    'Invoke-SqliteRow', 'Invoke-SqliteRows', 'Get-StateDatabasePath', 'Get-ThreadDatabaseInfo',
     'Test-RecordIdleGate', 'Get-AttentionCompletionDisposition',
     'Get-ActiveDescendants', 'Get-DescendantThreadIds', 'Get-ThreadLastActivityUnixMs',
+    'Get-ThreadActivityProjection', 'ConvertTo-ThreadActivityUnixMs', 'Resolve-DescendantIndexedRollout',
     'Get-UnknownGateResult', 'New-GateResult', 'Set-RecordValue')) {
   $definition = @($ast.FindAll({ param($node)
     $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
@@ -39,11 +40,17 @@ foreach ($name in @('Get-ObjectValue', 'Get-FirstObjectValue', 'Initialize-WinSq
 }
 function Sanitize-NotificationText { param($Text, $MaxLength) return [string]$Text }
 $script:OriginalSqliteRow = (Get-Command Invoke-SqliteRow).ScriptBlock
+$script:OriginalSqliteRows = (Get-Command Invoke-SqliteRows).ScriptBlock
 $script:QueryCount = 0
 function Invoke-SqliteRow {
   param($DatabasePath, $Sql, $Parameter, $ColumnCount)
   $script:QueryCount++
   & $script:OriginalSqliteRow @PSBoundParameters
+}
+function Invoke-SqliteRows {
+  param($DatabasePath, $Sql, $Parameter, $ColumnCount, $MaxRows)
+  $script:QueryCount++
+  & $script:OriginalSqliteRows @PSBoundParameters
 }
 $script:RecursiveAttempts = 0
 function Find-RolloutPathByThread { $script:RecursiveAttempts++; throw 'unexpected history fallback' }

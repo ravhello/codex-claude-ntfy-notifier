@@ -32,7 +32,7 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$ScriptVersion = '2.6.3'
+$ScriptVersion = '2.6.4'
 $MaxNtfyMessageBytes = 3500
 $SyntheticTestThreadId = '00000000-0000-4000-8000-000000000001'
 $ChatGptTaskUrlPrefix = 'https://chatgpt.com/codex/tasks/'
@@ -2164,7 +2164,7 @@ function Get-SentAttentionRecordProbe {
 }
 
 function Process-AttentionPending {
-  param([object]$Config)
+  param([object]$Config, [scriptblock]$BetweenItems)
   $result = [pscustomobject]@{ nextDueUnixMs = $null; remaining = 0 }
   if (-not [bool](Get-ObjectValue $Config 'attentionNotifications' $true)) { return $result }
   Ensure-RuntimeDirectories
@@ -2175,7 +2175,12 @@ function Process-AttentionPending {
     $files = @(Get-ChildItem -LiteralPath $AttentionPendingDir -Filter '*.json' -File -ErrorAction SilentlyContinue | Where-Object { $_.BaseName -cmatch '^[0-9a-f]{64}$' } | Select-Object -First 4097)
     if ($files.Count -gt 4096) { $result.remaining = $files.Count; $result.nextDueUnixMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + 60000; return $result }
     $sentAttempts = 0
+    $firstItem = $true
     foreach ($file in @($files | Sort-Object LastWriteTimeUtc -Descending)) {
+      # Never make completion work that arrived mid-sweep wait for every
+      # unrelated question. No question mutation lock is held at this point.
+      if (-not $firstItem -and $null -ne $BetweenItems) { & $BetweenItems }
+      $firstItem = $false
       $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(); $record = $null
       try { $pendingSnapshot = Read-AttentionRecordSnapshot -Path $file.FullName; if ($pendingSnapshot.state -ne 'valid') { continue }; $record = $pendingSnapshot.record } catch { continue }
       $sentPath = Join-Path $AttentionSentDir ($record.key + '.json')
@@ -4300,7 +4305,8 @@ function Get-ScopedCodexGoalStatus {
 function Get-DescendantThreadIds {
   param(
     [string]$ThreadId,
-    [string]$SqliteHome
+    [string]$SqliteHome,
+    [switch]$BatchMetadata
   )
   $database = Get-StateDatabasePath -SqliteHome $SqliteHome
   if (-not (Test-Path -LiteralPath $database)) {
@@ -4308,7 +4314,7 @@ function Get-DescendantThreadIds {
     # proof that no subagent exists. Balanced mode may use its normal fallback.
     return [pscustomobject]@{ ok = $false; available = $false; entries = @(); error = 'state database missing' }
   }
-  $sql = @'
+  $graphSql = @'
 WITH RECURSIVE descendants(id, status) AS (
   SELECT child_thread_id, COALESCE(status, '') FROM thread_spawn_edges WHERE parent_thread_id = ?1
   UNION
@@ -4316,8 +4322,35 @@ WITH RECURSIVE descendants(id, status) AS (
   FROM thread_spawn_edges AS edge
   JOIN descendants ON edge.parent_thread_id = descendants.id
 )
-SELECT COALESCE(group_concat(id || '|' || status, ','), '') FROM descendants
 '@
+  if ($BatchMetadata) {
+    $activitySql = Get-ThreadActivityProjection -DatabasePath $database -Qualifier 'child.'
+    if ($activitySql.ok) {
+      # Resolve graph membership, indexed incarnation and activity together
+      # against one read-only SQLite snapshot. A large graph often contains
+      # many old open edges; opening SQLite four times per missing child
+      # blocked both idle confirmations even when none was still active.
+      # Project the required legacy source column without retaining it. A
+      # partially migrated threads schema must take the existing fallback.
+      $sql = $graphSql + "`nSELECT descendants.id, descendants.status, CASE WHEN child.id IS NULL THEN '0' ELSE '1' END, COALESCE(child.rollout_path,''), $($activitySql.expression), child.source FROM descendants LEFT JOIN threads AS child ON child.id = descendants.id"
+      $batch = Invoke-SqliteRows -DatabasePath $database -Sql $sql -Parameter $ThreadId -ColumnCount 5 -MaxRows 4097
+      if ($batch.ok -and @($batch.rows).Count -le 4096) {
+        $entries = @(foreach ($entry in $batch.rows) {
+          [pscustomobject]@{
+            id = [string]$entry[0]
+            status = ([string]$entry[1]).ToLowerInvariant()
+            indexed = [string]$entry[2] -ceq '1'
+            indexed_path = [string]$entry[3]
+            activity = [string]$entry[4]
+          }
+        })
+        return [pscustomobject]@{ ok = $true; available = $true; entries = $entries; batched = $true; error = '' }
+      }
+    }
+    # Unsupported/changing schema, query failure, or row overflow is never
+    # interpreted as an empty or truncated graph. Keep the legacy full probe.
+  }
+  $sql = $graphSql + "`nSELECT COALESCE(group_concat(id || '|' || status, ','), '') FROM descendants"
   $row = Invoke-SqliteRow -DatabasePath $database -Sql $sql -Parameter $ThreadId -ColumnCount 1
   if (-not $row.ok -and $row.error -match '(?i)no such table.*thread_spawn_edges') {
     return [pscustomobject]@{ ok = $true; available = $false; entries = @(); error = '' }
@@ -4341,17 +4374,14 @@ SELECT COALESCE(group_concat(id || '|' || status, ','), '') FROM descendants
   return [pscustomobject]@{ ok = $true; available = $true; entries = $entries; error = '' }
 }
 
-function Get-ThreadLastActivityUnixMs {
+function Get-ThreadActivityProjection {
   param(
-    [string]$ThreadId,
-    [string]$SqliteHome,
-    [int64]$NowUnixMs
+    [string]$DatabasePath,
+    [ValidateSet('', 'child.')][string]$Qualifier = ''
   )
 
-  if ([string]::IsNullOrWhiteSpace($ThreadId) -or [string]::IsNullOrWhiteSpace($SqliteHome) -or $NowUnixMs -le 0) { return [int64]0 }
-  $database = Get-StateDatabasePath -SqliteHome $SqliteHome
-  $schema = Invoke-SqliteRow -DatabasePath $database -Sql "SELECT group_concat(name, ',') FROM pragma_table_info('threads') WHERE name IN ('updated_at_ms','updated_at','recency_at_ms','recency_at') AND ?1=?1" -Parameter 'thread-activity' -ColumnCount 1
-  if (-not $schema.ok -or -not $schema.found) { return [int64]0 }
+  $schema = Invoke-SqliteRow -DatabasePath $DatabasePath -Sql "SELECT group_concat(name, ',') FROM pragma_table_info('threads') WHERE name IN ('updated_at_ms','updated_at','recency_at_ms','recency_at') AND ?1=?1" -Parameter 'thread-activity' -ColumnCount 1
+  if (-not $schema.ok -or -not $schema.found) { return [pscustomobject]@{ ok = $false; expression = "''" } }
   $availableColumns = @(([string]$schema.values[0]) -split ',')
   $values = @()
   $invalid = @()
@@ -4361,18 +4391,53 @@ function Get-ThreadLastActivityUnixMs {
     if ($availableColumns -cnotcontains $column) { continue }
     $isSeconds = $column -in @('updated_at', 'recency_at')
     $maximum = if ($isSeconds) { '9223372036854775' } else { '9223372036854775807' }
-    $invalid += "($column IS NOT NULL AND (typeof($column)<>'integer' OR $column<0 OR $column>$maximum))"
-    $values += if ($isSeconds) { "COALESCE($column,0)*1000" } else { "COALESCE($column,0)" }
+    $field = $Qualifier + $column
+    $invalid += "($field IS NOT NULL AND (typeof($field)<>'integer' OR $field<0 OR $field>$maximum))"
+    $values += if ($isSeconds) { "COALESCE($field,0)*1000" } else { "COALESCE($field,0)" }
   }
-  if ($values.Count -eq 0) { return [int64]0 }
+  if ($values.Count -eq 0) { return [pscustomobject]@{ ok = $true; expression = "''" } }
   $latest = if ($values.Count -eq 1) { $values[0] } else { 'MAX(' + ($values -join ',') + ')' }
-  $sql = "SELECT CASE WHEN " + ($invalid -join ' OR ') + " THEN '' ELSE CAST($latest AS TEXT) END FROM threads WHERE id=?1 LIMIT 1"
-  $row = Invoke-SqliteRow -DatabasePath $database -Sql $sql -Parameter $ThreadId -ColumnCount 1
+  $expression = "CASE WHEN " + ($invalid -join ' OR ') + " THEN '' ELSE CAST($latest AS TEXT) END"
+  return [pscustomobject]@{ ok = $true; expression = $expression }
+}
+
+function ConvertTo-ThreadActivityUnixMs {
+  param([string]$Value, [int64]$NowUnixMs)
   [int64]$activity = 0
-  if (-not $row.ok -or -not $row.found -or
-      -not [int64]::TryParse([string]$row.values[0], [ref]$activity) -or
-      $activity -le 0 -or $activity -gt $NowUnixMs) { return [int64]0 }
+  if (-not [int64]::TryParse($Value, [ref]$activity) -or $activity -le 0 -or $activity -gt $NowUnixMs) { return [int64]0 }
   return $activity
+}
+
+function Get-ThreadLastActivityUnixMs {
+  param(
+    [string]$ThreadId,
+    [string]$SqliteHome,
+    [int64]$NowUnixMs
+  )
+
+  if ([string]::IsNullOrWhiteSpace($ThreadId) -or [string]::IsNullOrWhiteSpace($SqliteHome) -or $NowUnixMs -le 0) { return [int64]0 }
+  $database = Get-StateDatabasePath -SqliteHome $SqliteHome
+  $projection = Get-ThreadActivityProjection -DatabasePath $database
+  if (-not $projection.ok -or $projection.expression -ceq "''") { return [int64]0 }
+  $sql = "SELECT $($projection.expression) FROM threads WHERE id=?1 LIMIT 1"
+  $row = Invoke-SqliteRow -DatabasePath $database -Sql $sql -Parameter $ThreadId -ColumnCount 1
+  if (-not $row.ok -or -not $row.found) { return [int64]0 }
+  return ConvertTo-ThreadActivityUnixMs -Value ([string]$row.values[0]) -NowUnixMs $NowUnixMs
+}
+
+function Resolve-DescendantIndexedRollout {
+  param([string]$Path, [string]$SessionHome)
+  # Match Get-ThreadDatabaseInfo's indexed-path precedence. Never fall back
+  # to a historical path merely because a currently indexed leaf is absent.
+  if ([string]::IsNullOrWhiteSpace($Path)) { return '' }
+  if (Test-Path -LiteralPath $Path -PathType Leaf) { return $Path }
+  $normalized = $Path.Replace('\', '/')
+  $marker = $normalized.IndexOf('/.codex/', [StringComparison]::OrdinalIgnoreCase)
+  if ($marker -lt 0) { return '' }
+  $relative = $normalized.Substring($marker + '/.codex/'.Length).Replace('/', [IO.Path]::DirectorySeparatorChar)
+  $translated = Join-Path $SessionHome $relative
+  if (Test-Path -LiteralPath $translated -PathType Leaf) { return $translated }
+  return ''
 }
 
 function Get-ActiveDescendants {
@@ -4384,7 +4449,7 @@ function Get-ActiveDescendants {
     [string]$SqliteHome
   )
   $threadId = [string](Get-ObjectValue $Record 'thread_id' '')
-  $descendants = Get-DescendantThreadIds -ThreadId $threadId -SqliteHome $SqliteHome
+  $descendants = Get-DescendantThreadIds -ThreadId $threadId -SqliteHome $SqliteHome -BatchMetadata
   if (-not $descendants.ok) {
     return [pscustomobject]@{ ok = $false; busy = $false; count = 0; invalidEvidence = $false; error = $descendants.error }
   }
@@ -4407,6 +4472,7 @@ function Get-ActiveDescendants {
   }
   $active = 0
   $seenChildren = @{}
+  $batched = [bool](Get-ObjectValue $descendants 'batched' $false)
   foreach ($entry in @($descendants.entries)) {
     $childId = [string](Get-ObjectValue $entry 'id' '')
     if ([string]::IsNullOrWhiteSpace($childId)) { continue }
@@ -4418,21 +4484,28 @@ function Get-ActiveDescendants {
       [void]$unknownSince.Remove($childId)
       continue
     }
-    $childInfo = Get-ThreadDatabaseInfo -ThreadId $childId -SqliteHome $SqliteHome -SessionHome $SessionHome
-    if (-not $childInfo.ok) {
-      return [pscustomobject]@{ ok = $false; busy = $false; count = $active; invalidEvidence = $false; error = $childInfo.error }
+    if ($batched) {
+      $indexed = [bool]$entry.indexed
+      $rolloutPath = if ($indexed) { Resolve-DescendantIndexedRollout -Path $entry.indexed_path -SessionHome $SessionHome } else { '' }
+    } else {
+      $childInfo = Get-ThreadDatabaseInfo -ThreadId $childId -SqliteHome $SqliteHome -SessionHome $SessionHome
+      if (-not $childInfo.ok) {
+        return [pscustomobject]@{ ok = $false; busy = $false; count = $active; invalidEvidence = $false; error = $childInfo.error }
+      }
+      $indexed = $childInfo.found
+      $rolloutPath = if ($indexed) { [string]$childInfo.rolloutPath } else { '' }
     }
-    $rolloutPath = if ($childInfo.found) { [string]$childInfo.rolloutPath } else { '' }
     # An indexed incarnation remains authoritative while its file is pending.
     # Use the existing missing-child busy/orphan clock, not an older rollout.
-    if (-not $childInfo.found -and [string]::IsNullOrWhiteSpace($rolloutPath)) {
+    if (-not $indexed -and [string]::IsNullOrWhiteSpace($rolloutPath)) {
       $rolloutPath = Find-RolloutPathByThread -ThreadId $childId -SessionHome $SessionHome
     }
     if ([string]::IsNullOrWhiteSpace($rolloutPath)) {
       # The registry outlives deleted child rollouts. Age an indexed missing
       # child from its last durable activity, not from every new parent turn.
       # Re-read each time so a resumed/recent child immediately rearms the gate.
-      $activity = Get-ThreadLastActivityUnixMs -ThreadId $childId -SqliteHome $SqliteHome -NowUnixMs $NowUnixMs
+      $activity = if ($batched -and $indexed) { ConvertTo-ThreadActivityUnixMs -Value $entry.activity -NowUnixMs $NowUnixMs }
+        else { Get-ThreadLastActivityUnixMs -ThreadId $childId -SqliteHome $SqliteHome -NowUnixMs $NowUnixMs }
       $firstSeen = if ($activity -gt 0) { $activity } elseif ($unknownSince.ContainsKey($childId)) { [int64]$unknownSince[$childId] } else { [int64]0 }
       if ($firstSeen -le 0 -or $firstSeen -gt $NowUnixMs) {
         $firstSeen = $NowUnixMs
@@ -4485,7 +4558,8 @@ function Get-ActiveDescendants {
     $lifecycle = [string](Get-ObjectValue $probe.state 'lastLifecycleType' 'unknown')
     $modifiedMs = [int64](Get-ObjectValue $probe.state 'modifiedUnixMs' 0)
     if ($lifecycle -eq 'unknown' -and $modifiedMs -le 0) {
-      $activity = Get-ThreadLastActivityUnixMs -ThreadId $childId -SqliteHome $SqliteHome -NowUnixMs $NowUnixMs
+      $activity = if ($batched -and $indexed) { ConvertTo-ThreadActivityUnixMs -Value $entry.activity -NowUnixMs $NowUnixMs }
+        else { Get-ThreadLastActivityUnixMs -ThreadId $childId -SqliteHome $SqliteHome -NowUnixMs $NowUnixMs }
       $firstSeen = if ($activity -gt 0) { $activity } elseif ($unknownSince.ContainsKey($childId)) { [int64]$unknownSince[$childId] } else { [int64]0 }
       if ($firstSeen -le 0 -or $firstSeen -gt $NowUnixMs) { $firstSeen = $NowUnixMs }
       if ($activity -gt 0) { [void]$unknownSince.Remove($childId) } else { $unknownSince[$childId] = $firstSeen }
@@ -6773,6 +6847,150 @@ function Get-CodexPreSendDisposition {
   return 'keep'
 }
 
+function Update-OutboxNextDue {
+  param([hashtable]$Cycle, [int64]$DueUnixMs)
+  if ($null -eq $Cycle.nextDueUnixMs -or $DueUnixMs -lt $Cycle.nextDueUnixMs) {
+    $Cycle.nextDueUnixMs = $DueUnixMs
+  }
+}
+
+function Write-SlowOutboxStage {
+  param([ValidateSet('attention', 'pre-send', 'publish')][string]$Stage, [string]$Key, [int64]$StartedTicks)
+  $elapsedMs = [int64]((([Diagnostics.Stopwatch]::GetTimestamp() - $StartedTicks) * 1000.0) / [Diagnostics.Stopwatch]::Frequency)
+  if ($elapsedMs -ge 1000 -and $Key -cmatch '^[0-9a-f]{64}$') {
+    Write-RuntimeLog "slow outbox stage=$Stage key=$($Key.Substring(0, 12)) duration_ms=$elapsedMs"
+  }
+}
+
+function Invoke-OutboxDeliveryPass {
+  param([object]$Config, [hashtable]$Cycle, [int]$MaxActions = [int]::MaxValue)
+  # Re-enumerate the outbox at each checkpoint. Files can be promoted by
+  # the parent while this delivery worker is servicing a question. Sort only
+  # records not handled in this cycle rather than re-sorting the whole queue.
+  $files = @(Get-ChildItem -LiteralPath $OutboxDir -Filter '*.json' -File -ErrorAction SilentlyContinue |
+      Where-Object { -not $Cycle.seen.Contains($_.Name) } | Sort-Object CreationTimeUtc, Name)
+  $actions = 0
+  foreach ($file in $files) {
+    if ($actions -ge $MaxActions) {
+      Update-OutboxNextDue -Cycle $Cycle -DueUnixMs ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
+      break
+    }
+    $record = $null
+    try {
+      $record = Read-JsonFile -Path $file.FullName
+      Assert-QueuedRecord -Record $record -ExpectedKey $file.BaseName
+    } catch {
+      [void]$Cycle.seen.Add($file.Name)
+      $badRecord = [pscustomobject]@{ schema = 1; key = $file.BaseName; last_error = 'invalid queue JSON'; failed_at = [DateTimeOffset]::UtcNow.ToString('o') }
+      Move-ToDeadLetter -Path $file.FullName -Record $badRecord
+      Write-RuntimeLog "dead-letter invalid event key=$($file.BaseName.Substring(0, [Math]::Min(12, $file.BaseName.Length)))"
+      continue
+    }
+
+    $conflict = Resolve-QueueReceiptConflict -Path $file.FullName -Record $record
+    if (-not $conflict.keep) {
+      [void]$Cycle.seen.Add($file.Name)
+      continue
+    }
+    $record = $conflict.record
+    $nowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $sentPath = Join-Path $SentDir ($record.key + '.json')
+
+    $dueMs = [int64](Get-ObjectValue $record 'next_attempt_unix_ms' 0)
+    if ($dueMs -gt $nowMs) {
+      Update-OutboxNextDue -Cycle $Cycle -DueUnixMs $dueMs
+      # The due time may pass before the next checkpoint. Don't mark it seen
+      # until its eligible attempt or a terminal disposition is handled.
+      continue
+    }
+
+    $isNetworkRetry = [int](Get-ObjectValue $record 'attempts' 0) -gt 0
+    # Entering the outbox closes the idle/coalescing epoch. A later pending
+    # turn must not suppress, re-gate, or move this durable delivery back.
+    if (-not $isNetworkRetry -and $Config.suppressSubagents) {
+      $classification = [string](Get-ObjectValue $record 'session_classification' 'unknown')
+      if ($classification -notin @('root', 'subagent')) {
+        $sessionHome = [string](Get-ObjectValue $record 'session_codex_home' $CodexHome)
+        if ([string]::IsNullOrWhiteSpace($sessionHome)) {
+          $sessionHome = $CodexHome
+        }
+        $classification = Get-EventClassification -Event $record.event -ThreadId ([string]$record.thread_id) -SessionHome $sessionHome
+      }
+      if ($classification -eq 'subagent') {
+        $actions++
+        [void]$Cycle.seen.Add($file.Name)
+        Move-ToSuppressed -Path $file.FullName -Record $record -Reason 'subagent'
+        Write-RuntimeLog "suppressed subagent event key=$($record.key.Substring(0, 12)) thread=$(([string]$record.thread_id).Substring(0, [Math]::Min(8, ([string]$record.thread_id).Length)))"
+        continue
+      }
+      if ($classification -eq 'unknown') {
+        $createdMs = [int64](Get-ObjectValue $record 'created_unix_ms' $nowMs)
+        $classificationDueMs = $createdMs + [int64]([Math]::Max(0, $Config.subagentClassificationGraceSeconds) * 1000)
+        if ($classificationDueMs -gt $nowMs) {
+          Update-OutboxNextDue -Cycle $Cycle -DueUnixMs $classificationDueMs
+          continue
+        }
+      }
+    }
+
+    $actions++
+    [void]$Cycle.seen.Add($file.Name)
+    $isClaudeFailure = [string](Get-ObjectValue $record 'provider' 'codex') -ceq 'claude' -and (Test-ClaudeStopFailureRecord -Record $record)
+    if ($isClaudeFailure) { Clear-ClaudeStopFailurePreview -Record $record }
+    $stageStart = [Diagnostics.Stopwatch]::GetTimestamp()
+    $attentionDisposition = if ($isClaudeFailure) { 'normal' }
+      else { Get-AttentionCompletionDisposition -Record $record -Config $Config }
+    Write-SlowOutboxStage -Stage attention -Key $record.key -StartedTicks $stageStart
+    if ($attentionDisposition -eq 'attention-pause') {
+      Move-ToSuppressed -Path $file.FullName -Record $record -Reason 'attention-pause'
+      continue
+    }
+    if ($attentionDisposition -eq 'unknown') {
+      Update-OutboxNextDue -Cycle $Cycle -DueUnixMs ($nowMs + 1000)
+      continue
+    }
+    $stageStart = [Diagnostics.Stopwatch]::GetTimestamp()
+    $preSendDisposition = Get-CodexPreSendDisposition -Record $record -Config $Config
+    Write-SlowOutboxStage -Stage pre-send -Key $record.key -StartedTicks $stageStart
+    if ($preSendDisposition -eq 'superseded') {
+      Move-ToSuppressed -Path $file.FullName -Record $record -Reason 'superseded'
+      continue
+    }
+    try {
+      $stageStart = [Diagnostics.Stopwatch]::GetTimestamp()
+      try { $response = Send-NtfyEvent -Record $record -Config $Config }
+      finally { Write-SlowOutboxStage -Stage publish -Key $record.key -StartedTicks $stageStart }
+      $receipt = [ordered]@{
+        schema = 1
+        key = $record.key
+        sequence_id = $record.sequence_id
+        thread_id = $record.thread_id
+        turn_id = $record.turn_id
+        origin = $record.origin
+        sent_at = [DateTimeOffset]::UtcNow.ToString('o')
+        ntfy_id = [string](Get-ObjectValue $response 'id' '')
+      }
+      Write-JsonAtomic -Path $sentPath -Value $receipt
+      Remove-Item -LiteralPath $file.FullName -Force
+      Write-RuntimeLog "sent event key=$($record.key.Substring(0, 12)) origin=$($record.origin)"
+    } catch {
+      $failure = Get-HttpFailureInfo -ErrorRecord $_
+      $record.attempts = [int]$record.attempts + 1
+      $record.last_error = Sanitize-NotificationText -Text $_.Exception.Message -MaxLength 400
+      if ($failure.permanent -or ($Config.maxAttempts -gt 0 -and $record.attempts -ge $Config.maxAttempts)) {
+        Move-ToDeadLetter -Path $file.FullName -Record $record
+        Write-RuntimeLog "dead-letter event key=$($record.key.Substring(0, 12)) attempts=$($record.attempts) error=$($record.last_error)"
+        continue
+      }
+      $delay = Get-RetryDelaySeconds -Attempt $record.attempts -BaseSeconds $RetryBaseSeconds -MaxSeconds $Config.retryMaxSeconds -RetryAfterSeconds $failure.retryAfterSeconds
+      $record.next_attempt_unix_ms = [DateTimeOffset]::UtcNow.AddSeconds($delay).ToUnixTimeMilliseconds()
+      Write-JsonAtomic -Path $file.FullName -Value $record
+      Write-RuntimeLog "retry event key=$($record.key.Substring(0, 12)) attempt=$($record.attempts) in=$([Math]::Round($delay, 2))s error=$($record.last_error)"
+      Update-OutboxNextDue -Cycle $Cycle -DueUnixMs $record.next_attempt_unix_ms
+    }
+  }
+}
+
 function Invoke-OutboxWorker {
   Ensure-RuntimeDirectories
   $lockStream = $null
@@ -6963,122 +7181,29 @@ function Invoke-OutboxWorker {
       } else {
         $pendingResult = [pscustomobject]@{ nextDueUnixMs = $null }
       }
-      $nowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-      $files = if ($DeliveryOnly -or -not $Continuous) {
-        @(Get-ChildItem -LiteralPath $OutboxDir -Filter '*.json' -File -ErrorAction SilentlyContinue | Sort-Object CreationTimeUtc, Name)
-      } else {
-        @()
+      $deliveryCycle = @{
+        nextDueUnixMs = $pendingResult.nextDueUnixMs
+        seen = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
       }
-      $nextDueMs = $pendingResult.nextDueUnixMs
       $attentionResult = [pscustomobject]@{ nextDueUnixMs = $null; remaining = 0 }
       if ($DeliveryOnly -or -not $Continuous) {
-        $attentionResult = Process-AttentionPending -Config $config
-        if ($null -ne $attentionResult.nextDueUnixMs -and ($null -eq $nextDueMs -or $attentionResult.nextDueUnixMs -lt $nextDueMs)) { $nextDueMs = $attentionResult.nextDueUnixMs }
-      }
-
-      foreach ($file in $files) {
-        $record = $null
-        try {
-          $record = Read-JsonFile -Path $file.FullName
-          Assert-QueuedRecord -Record $record -ExpectedKey $file.BaseName
-        } catch {
-          $badRecord = [pscustomobject]@{ schema = 1; key = $file.BaseName; last_error = 'invalid queue JSON'; failed_at = [DateTimeOffset]::UtcNow.ToString('o') }
-          Move-ToDeadLetter -Path $file.FullName -Record $badRecord
-          Write-RuntimeLog "dead-letter invalid event key=$($file.BaseName.Substring(0, [Math]::Min(12, $file.BaseName.Length)))"
-          continue
+        if ([bool](Get-ObjectValue $config 'attentionNotifications' $true)) {
+          # One eligible completion per checkpoint leaves the question lane
+          # time even with a large completion backlog. Both lanes retain their
+          # original locks, bindings and retry authority.
+          Invoke-OutboxDeliveryPass -Config $config -Cycle $deliveryCycle -MaxActions 1
+          $attentionResult = Process-AttentionPending -Config $config -BetweenItems {
+            Invoke-OutboxDeliveryPass -Config $config -Cycle $deliveryCycle -MaxActions 1
+          }
+          Invoke-OutboxDeliveryPass -Config $config -Cycle $deliveryCycle -MaxActions 1
+        } else {
+          Invoke-OutboxDeliveryPass -Config $config -Cycle $deliveryCycle
         }
-
-        $conflict = Resolve-QueueReceiptConflict -Path $file.FullName -Record $record
-        if (-not $conflict.keep) { continue }
-        $record = $conflict.record
-        $sentPath = Join-Path $SentDir ($record.key + '.json')
-
-        $dueMs = [int64](Get-ObjectValue $record 'next_attempt_unix_ms' 0)
-        if ($dueMs -gt $nowMs) {
-          if ($null -eq $nextDueMs -or $dueMs -lt $nextDueMs) {
-            $nextDueMs = $dueMs
-          }
-          continue
-        }
-
-        $isNetworkRetry = [int](Get-ObjectValue $record 'attempts' 0) -gt 0
-        # Entering the outbox closes the idle/coalescing epoch. A later pending
-        # turn must not suppress, re-gate, or move this durable delivery back.
-        if (-not $isNetworkRetry -and $config.suppressSubagents) {
-          $classification = [string](Get-ObjectValue $record 'session_classification' 'unknown')
-          if ($classification -notin @('root', 'subagent')) {
-            $sessionHome = [string](Get-ObjectValue $record 'session_codex_home' $CodexHome)
-            if ([string]::IsNullOrWhiteSpace($sessionHome)) {
-              $sessionHome = $CodexHome
-            }
-            $classification = Get-EventClassification -Event $record.event -ThreadId ([string]$record.thread_id) -SessionHome $sessionHome
-          }
-          if ($classification -eq 'subagent') {
-            Move-ToSuppressed -Path $file.FullName -Record $record -Reason 'subagent'
-            Write-RuntimeLog "suppressed subagent event key=$($record.key.Substring(0, 12)) thread=$(([string]$record.thread_id).Substring(0, [Math]::Min(8, ([string]$record.thread_id).Length)))"
-            continue
-          }
-          if ($classification -eq 'unknown') {
-            $createdMs = [int64](Get-ObjectValue $record 'created_unix_ms' $nowMs)
-            $classificationDueMs = $createdMs + [int64]([Math]::Max(0, $config.subagentClassificationGraceSeconds) * 1000)
-            if ($classificationDueMs -gt $nowMs) {
-              if ($null -eq $nextDueMs -or $classificationDueMs -lt $nextDueMs) {
-                $nextDueMs = $classificationDueMs
-              }
-              continue
-            }
-          }
-        }
-
-        $isClaudeFailure = [string](Get-ObjectValue $record 'provider' 'codex') -ceq 'claude' -and (Test-ClaudeStopFailureRecord -Record $record)
-        if ($isClaudeFailure) { Clear-ClaudeStopFailurePreview -Record $record }
-        $attentionDisposition = if ($isClaudeFailure) { 'normal' }
-          else { Get-AttentionCompletionDisposition -Record $record -Config $config }
-        if ($attentionDisposition -eq 'attention-pause') {
-          Move-ToSuppressed -Path $file.FullName -Record $record -Reason 'attention-pause'
-          continue
-        }
-        if ($attentionDisposition -eq 'unknown') {
-          $nextDueMs = $nowMs + 1000
-          continue
-        }
-        if ((Get-CodexPreSendDisposition -Record $record -Config $config) -eq 'superseded') {
-          Move-ToSuppressed -Path $file.FullName -Record $record -Reason 'superseded'
-          continue
-        }
-        try {
-          $response = Send-NtfyEvent -Record $record -Config $config
-          $receipt = [ordered]@{
-            schema = 1
-            key = $record.key
-            sequence_id = $record.sequence_id
-            thread_id = $record.thread_id
-            turn_id = $record.turn_id
-            origin = $record.origin
-            sent_at = [DateTimeOffset]::UtcNow.ToString('o')
-            ntfy_id = [string](Get-ObjectValue $response 'id' '')
-          }
-          Write-JsonAtomic -Path $sentPath -Value $receipt
-          Remove-Item -LiteralPath $file.FullName -Force
-          Write-RuntimeLog "sent event key=$($record.key.Substring(0, 12)) origin=$($record.origin)"
-        } catch {
-          $failure = Get-HttpFailureInfo -ErrorRecord $_
-          $record.attempts = [int]$record.attempts + 1
-          $record.last_error = Sanitize-NotificationText -Text $_.Exception.Message -MaxLength 400
-          if ($failure.permanent -or ($config.maxAttempts -gt 0 -and $record.attempts -ge $config.maxAttempts)) {
-            Move-ToDeadLetter -Path $file.FullName -Record $record
-            Write-RuntimeLog "dead-letter event key=$($record.key.Substring(0, 12)) attempts=$($record.attempts) error=$($record.last_error)"
-            continue
-          }
-          $delay = Get-RetryDelaySeconds -Attempt $record.attempts -BaseSeconds $RetryBaseSeconds -MaxSeconds $config.retryMaxSeconds -RetryAfterSeconds $failure.retryAfterSeconds
-          $record.next_attempt_unix_ms = [DateTimeOffset]::UtcNow.AddSeconds($delay).ToUnixTimeMilliseconds()
-          Write-JsonAtomic -Path $file.FullName -Value $record
-          Write-RuntimeLog "retry event key=$($record.key.Substring(0, 12)) attempt=$($record.attempts) in=$([Math]::Round($delay, 2))s error=$($record.last_error)"
-          if ($null -eq $nextDueMs -or $record.next_attempt_unix_ms -lt $nextDueMs) {
-            $nextDueMs = $record.next_attempt_unix_ms
-          }
+        if ($null -ne $attentionResult.nextDueUnixMs) {
+          Update-OutboxNextDue -Cycle $deliveryCycle -DueUnixMs $attentionResult.nextDueUnixMs
         }
       }
+      $nextDueMs = $deliveryCycle.nextDueUnixMs
 
       $remaining = @(Get-ChildItem -LiteralPath $OutboxDir -Filter '*.json' -File -ErrorAction SilentlyContinue).Count +
         @(Get-ChildItem -LiteralPath $PendingDir -Filter '*.json' -File -ErrorAction SilentlyContinue).Count

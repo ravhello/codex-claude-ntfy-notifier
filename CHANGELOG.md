@@ -19,6 +19,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Restructured the README around the demo and quick start, and moved advanced
   setup, configuration and diagnostics to a dedicated reference.
 
+## [2.6.4] - 2026-12-17
+
+### Fixed
+
+- On Windows, ready completion notifications no longer wait for a full sweep of unrelated questions. The notifier checks the completion queue between question records without bypassing the final-turn, attention, or retry checks.
+- Windows reads Codex subagent metadata in bulk for threads with long histories instead of making repeated per-child database queries.
+
 ## [2.6.3] - 2026-12-17
 
 ### Fixed

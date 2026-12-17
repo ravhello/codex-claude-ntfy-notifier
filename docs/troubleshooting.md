@@ -142,6 +142,8 @@ Get-Content "$HOME\.codex\ntfy-state\remote-watch-health.json" -Raw -ErrorAction
 
 The task should execute `wscript.exe` with `watch-codex-ntfy-hidden.vbs`; that VBS supervises `notify-ntfy.ps1` directly and avoids two cold PowerShell launcher starts. Reinstall the current release if the action still points to the old PowerShell wrapper. A slow or timed-out remote health record should not delay a healthy local scan or an already queued delivery. Maintenance waits at least 60 seconds and starts only after delivery and the applicable scanners report readiness, so cleanup should not be the startup bottleneck.
 
+On Windows, a ready completion is checked before and between question records. A single question probe or network attempt can still take time, but the worker no longer needs to finish the entire question queue first. Work in a verified descendant or an active goal still holds the completion. For a late notification, distinguish when the turn ended, when the notifier promoted it, and when ntfy accepted it; those timestamps do not measure display on the phone.
+
 ## A candidate remains pending
 
 Inspect the sanitized log first. Common idle reasons are:
