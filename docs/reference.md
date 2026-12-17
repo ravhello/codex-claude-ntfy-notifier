@@ -181,6 +181,12 @@ For a successful Codex completion, if the completion signal has no text and the 
 
 Claude Code's `StopFailure` signal means the turn ended with an API error. Its message is the provider's error text, not a final answer. The Windows notifier sends one generic warning instead, independent of the preview setting. If the hook has no prompt ID, the notifier briefly waits for the current transcript to confirm that the error belongs to the active prompt. It does not turn intermediate API retry records or partial assistant messages into notifications.
 
+### OpenClaude (Windows, opt-in)
+
+Run the normal Windows installer first, then run `./install-openclaude.ps1`. This registers the hooks in `~/.openclaude/settings.json`; use `-OpenClaudeHome` for another profile and `-Uninstall` to remove its notifier hooks. Existing hook groups and settings overlays are preserved. A profile that disables hooks is not enabled automatically. Open a new OpenClaude terminal after setup so it loads the hooks; use OpenClaude's normal workspace trust process.
+
+For interactive sessions, the notifier pairs a root `Stop` with the same turn's transcript and `idle_prompt`. The verified CLI defaults to around 60 seconds before emitting that idle event and can skip it when the user resumes activity sooner. A genuine waiting `AskUserQuestion` uses the normal high-priority question alert. Non-interactive runs, missing evidence, and tracked background work are not treated as completed. Launcher-managed startup/recovery is not equivalent to a fresh user turn: the first submit in a managed attempt and managed `StopFailure` are kept silent rather than guessing that recovery or rollover has ended. A verified ordinary terminal error gets a generic warning, never raw provider text.
+
 Idle detection reads local Codex lifecycle metadata and read-only SQLite status fields. It queries goal **status**, not the goal objective. The rollout watcher persists path, offset, timestamps, and thread identity—not user prompt bodies. The notifier still needs local read access to Codex rollout files to identify lifecycle markers. With Claude enabled, a memory-bounded reverse scan finds only the newest relevant `goal_status` lifecycle attachment and stores its state plus opaque marker; it does not extract, store, log, or send the goal condition/reason.
 
 Read [Security and privacy](security-and-privacy.md) before enabling message content or copying credentials to remote hosts. Never attach raw config, rollout, database, state, backup, or log files to a public issue.

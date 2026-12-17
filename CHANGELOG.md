@@ -19,6 +19,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Restructured the README around the demo and quick start, and moved advanced
   setup, configuration and diagnostics to a dedicated reference.
 
+## [2.6.5] - 2026-12-17
+
+### Added
+
+- Opt-in Windows hooks for the interactive OpenClaude CLI. A matched transcript and the CLI's post-query idle hook confirm completion; genuine clarification questions keep a separate alert. Existing Codex and Claude Code hooks are unchanged.
+
 ## [2.6.4] - 2026-12-17
 
 ### Fixed
