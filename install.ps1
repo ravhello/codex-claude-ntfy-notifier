@@ -284,7 +284,7 @@ function Backup-CurrentInstallation {
   $backup = Join-Path $backupRoot (Get-Date -Format 'yyyyMMdd-HHmmss-fff')
   New-Item -ItemType Directory -Path $backup -Force | Out-Null
   Protect-PrivatePath $backup
-  foreach ($name in @('notify-ntfy.ps1', 'watch-codex-ntfy.ps1', 'watch-codex-ntfy-hidden.vbs', 'config.toml', 'hooks.json', 'ntfy-config.json')) {
+  foreach ($name in @('notify-ntfy.ps1', 'openclaude-hooks.ps1', 'watch-codex-ntfy.ps1', 'watch-codex-ntfy-hidden.vbs', 'config.toml', 'hooks.json', 'ntfy-config.json')) {
     $source = Join-Path $HomePath $name
     if (Test-Path -LiteralPath $source) {
       Copy-Item -LiteralPath $source -Destination (Join-Path $backup $name) -Force
@@ -757,7 +757,7 @@ function Restore-WindowsInstallation {
   if (-not $SkipScheduledTask) {
     Stop-LegacyTask
   }
-  foreach ($name in @('notify-ntfy.ps1', 'watch-codex-ntfy.ps1', 'watch-codex-ntfy-hidden.vbs', 'config.toml', 'hooks.json', 'ntfy-config.json')) {
+  foreach ($name in @('notify-ntfy.ps1', 'openclaude-hooks.ps1', 'watch-codex-ntfy.ps1', 'watch-codex-ntfy-hidden.vbs', 'config.toml', 'hooks.json', 'ntfy-config.json')) {
     $saved = Join-Path $BackupPath $name
     $target = Join-Path $HomePath $name
     if (Test-Path -LiteralPath $saved) {
@@ -866,7 +866,7 @@ function Stop-LegacyTask {
 function Install-WindowsFiles {
   param([string]$HomePath)
 
-  foreach ($name in @('notify-ntfy.ps1', 'watch-codex-ntfy.ps1', 'watch-codex-ntfy-hidden.vbs')) {
+  foreach ($name in @('openclaude-hooks.ps1', 'notify-ntfy.ps1', 'watch-codex-ntfy.ps1', 'watch-codex-ntfy-hidden.vbs')) {
     $source = Join-Path $SourceRoot $name
     $target = Join-Path $HomePath $name
     $stage = "$target.new"
@@ -1136,7 +1136,7 @@ function Install-WslNotifier {
   }
 }
 
-foreach ($required in @('notify-ntfy.ps1', 'notify-ntfy.py', 'notify-ntfy-wsl.sh', 'watch-codex-ntfy.ps1', 'watch-codex-ntfy-hidden.vbs')) {
+foreach ($required in @('notify-ntfy.ps1', 'openclaude-hooks.ps1', 'notify-ntfy.py', 'notify-ntfy-wsl.sh', 'watch-codex-ntfy.ps1', 'watch-codex-ntfy-hidden.vbs')) {
   if (-not (Test-Path -LiteralPath (Join-Path $SourceRoot $required))) {
     throw "Missing source file: $required"
   }
@@ -1145,7 +1145,7 @@ foreach ($required in @('notify-ntfy.ps1', 'notify-ntfy.py', 'notify-ntfy-wsl.sh
 New-Item -ItemType Directory -Path $CodexHome -Force | Out-Null
 $legacyScript = Join-Path $CodexHome 'notify-ntfy.ps1'
 $privateConfig = Join-Path $CodexHome 'ntfy-config.json'
-$managedNames = @('notify-ntfy.ps1', 'watch-codex-ntfy.ps1', 'watch-codex-ntfy-hidden.vbs', 'config.toml', 'hooks.json', 'ntfy-config.json')
+$managedNames = @('notify-ntfy.ps1', 'openclaude-hooks.ps1', 'watch-codex-ntfy.ps1', 'watch-codex-ntfy-hidden.vbs', 'config.toml', 'hooks.json', 'ntfy-config.json')
 $previouslyPresent = @($managedNames | Where-Object { Test-Path -LiteralPath (Join-Path $CodexHome $_) })
 $previousTask = if ($SkipScheduledTask) { $null } else { Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue }
 $taskPreviouslyPresent = $null -ne $previousTask

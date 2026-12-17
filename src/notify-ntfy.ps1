@@ -10,6 +10,8 @@ param(
   [switch]$ReadStdin,
   [switch]$HookEvent,
   [switch]$ClaudeHook,
+  [switch]$OpenClaudeHook,
+  [string]$OpenClaudeHome = (Join-Path $env:USERPROFILE '.openclaude'),
   [switch]$BridgeFallback,
   [switch]$Worker,
   [switch]$Continuous,
@@ -32,7 +34,7 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$ScriptVersion = '2.6.4'
+$ScriptVersion = '2.6.5'
 $MaxNtfyMessageBytes = 3500
 $SyntheticTestThreadId = '00000000-0000-4000-8000-000000000001'
 $ChatGptTaskUrlPrefix = 'https://chatgpt.com/codex/tasks/'
@@ -155,7 +157,7 @@ function Get-Sha256Hex {
 
 function Get-StrongEventKey {
   param(
-    [ValidateSet('codex', 'claude')]
+    [ValidateSet('codex', 'claude', 'openclaude')]
     [string]$Provider,
     [string]$ThreadId,
     [string]$TurnId
@@ -827,7 +829,7 @@ function New-EventRecord {
     [bool]$EventIncludeMessage,
     [string]$CandidateKind = 'legacy',
     [string]$SourceEvent = 'agent-turn-complete',
-    [ValidateSet('codex', 'claude')]
+    [ValidateSet('codex', 'claude', 'openclaude')]
     [string]$Provider = 'codex'
   )
 
@@ -853,7 +855,8 @@ function New-EventRecord {
   $storedEvent = [ordered]@{
     type = 'agent-turn-complete'
     cwd = Sanitize-NotificationText -Text ([string](Get-FirstObjectValue $Event @('cwd', 'working-directory', 'working_directory'))) -MaxLength 1000
-    'last-assistant-message' = if ($EventIncludeMessage -and -not ($Provider -ceq 'claude' -and $CandidateKind -ceq 'claude_stop_failure' -and $SourceEvent -ceq 'StopFailure')) {
+    'last-assistant-message' = if ($EventIncludeMessage -and -not ($Provider -ceq 'claude' -and $CandidateKind -ceq 'claude_stop_failure' -and $SourceEvent -ceq 'StopFailure') -and
+        -not ($Provider -ceq 'openclaude' -and $CandidateKind -ceq 'openclaude_failure')) {
       Sanitize-NotificationText -Text ([string](Get-FirstObjectValue $Event @('last-assistant-message', 'last_assistant_message'))) -MaxLength 4000 -PreserveLines
     } else { '' }
   }
@@ -909,6 +912,13 @@ function Test-ClaudeStopFailureRecord {
   param([object]$Record)
   return [string](Get-ObjectValue $Record 'provider' '') -ceq 'claude' -and
     [string](Get-ObjectValue $Record 'candidate_kind' '') -ceq 'claude_stop_failure' -and
+    [string](Get-ObjectValue $Record 'source_event' '') -ceq 'StopFailure'
+}
+
+function Test-OpenClaudeFailureRecord {
+  param([object]$Record)
+  return [string](Get-ObjectValue $Record 'provider' '') -ceq 'openclaude' -and
+    [string](Get-ObjectValue $Record 'candidate_kind' '') -ceq 'openclaude_failure' -and
     [string](Get-ObjectValue $Record 'source_event' '') -ceq 'StopFailure'
 }
 
@@ -2007,7 +2017,7 @@ function Assert-AttentionRecord {
   foreach ($property in $Record.PSObject.Properties) { if ($property.Name -cnotin $names) { throw 'invalid attention property' } }
   if (($Record.schema -isnot [int] -and $Record.schema -isnot [int64]) -or $Record.schema -ne 1 -or
       $Record.kind -cne $(if ($Sent) { 'attention-sent' } else { 'attention' }) -or
-      $Record.provider -cnotin @('codex','claude') -or -not (Test-AttentionGuid $Record.thread_id) -or
+      $Record.provider -cnotin @('codex','claude','openclaude') -or -not (Test-AttentionGuid $Record.thread_id) -or
       -not (Test-AttentionGuid $Record.turn_id) -or -not (Test-AttentionOpaqueId $Record.call_id) -or
       $Record.key -isnot [string] -or $Record.key -cnotmatch '^[0-9a-f]{64}$' -or $Record.key -cne $ExpectedKey -or
       $Record.key -cne (Get-AttentionKey $Record.provider $Record.thread_id $Record.turn_id $Record.call_id)) { throw 'invalid attention identity' }
@@ -2020,7 +2030,7 @@ function Assert-AttentionRecord {
       if ($Record.$name -isnot [string] -or $Record.$name.Length -gt 4096) { throw 'invalid attention metadata' }
     }
     if ([string]::IsNullOrWhiteSpace($Record.transcript_path) -or [IO.Path]::GetExtension($Record.transcript_path) -ine '.jsonl') { throw 'invalid attention transcript' }
-    $allowed = if ($Record.provider -eq 'claude') { @('AskUserQuestion') } else { @('request_user_input_async','functions.request_user_input_async','request_user_input','functions.request_user_input') }
+    $allowed = if ($Record.provider -in @('claude','openclaude')) { @('AskUserQuestion') } else { @('request_user_input_async','functions.request_user_input_async','request_user_input','functions.request_user_input') }
     if ($Record.tool_name -cnotin $allowed) { throw 'invalid attention tool' }
     foreach ($name in @('created_unix_ms','next_attempt_unix_ms','attempts')) {
       if (($Record.$name -isnot [int] -and $Record.$name -isnot [int64]) -or $Record.$name -lt 0) { throw 'invalid attention scheduling' }
@@ -2031,7 +2041,17 @@ function Assert-AttentionRecord {
 
 function Get-AttentionRecordProbe {
   param([object]$Record)
-  if ($Record.provider -eq 'claude') {
+  if ($Record.provider -ceq 'openclaude') {
+    Import-OpenClaudeHookEvidence
+    $proof = Get-OpenClaudeTranscriptEvidence -TranscriptPath $Record.transcript_path -SessionId $Record.thread_id -ProfileRoot $Record.session_codex_home
+    if ($proof.ok -and ($proof.foreground_id -cne $Record.turn_id -or $proof.kind -cin @('final','error'))) {
+      return New-AttentionProbeResult -State resolved -ThreadId $Record.thread_id
+    }
+    if (-not $proof.ok -or $proof.kind -cne 'question' -or $proof.call_id -cne $Record.call_id) {
+      return New-AttentionProbeResult -ThreadId $Record.thread_id
+    }
+  }
+  if ($Record.provider -in @('claude','openclaude')) {
     return Get-ClaudeAttentionState -TranscriptPath $Record.transcript_path -ThreadId $Record.thread_id -ExpectedTurnId $Record.turn_id -ExpectedCallId $Record.call_id
   }
   $classification = Get-EventClassification -Event ([pscustomobject]@{ transcript_path = $Record.transcript_path }) -ThreadId $Record.thread_id -SessionHome $Record.session_codex_home -SqliteHome $Record.session_sqlite_home
@@ -2058,7 +2078,7 @@ function Read-AttentionRecordSnapshot {
 }
 
 function Add-AttentionCandidate {
-  param([object]$Probe, [ValidateSet('codex','claude')][string]$Provider, [string]$TranscriptPath,
+  param([object]$Probe, [ValidateSet('codex','claude','openclaude')][string]$Provider, [string]$TranscriptPath,
     [string]$EventSessionHome = $CodexHome, [string]$EventSqliteHome = '', [string]$Cwd = '', [string]$EventOrigin = '', [object]$Config)
   if (-not [bool](Get-ObjectValue $Config 'attentionNotifications' $true) -or [string](Get-ObjectValue $Probe 'state' '') -ne 'waiting') { return $false }
   if ([string]::IsNullOrWhiteSpace($EventSqliteHome)) { $EventSqliteHome = $EventSessionHome }
@@ -3054,6 +3074,7 @@ function New-NtfyPayload {
 
   $event = $Record.event
   $isClaudeFailure = [string](Get-ObjectValue $Record 'provider' 'codex') -ceq 'claude' -and (Test-ClaudeStopFailureRecord -Record $Record)
+  $isOpenClaudeFailure = [string](Get-ObjectValue $Record 'provider' 'codex') -ceq 'openclaude' -and (Test-OpenClaudeFailureRecord -Record $Record)
   $cwd = [string](Get-FirstObjectValue $event @('cwd', 'working-directory', 'working_directory'))
   $project = Sanitize-NotificationText -Text (Get-ProjectName $cwd) -MaxLength 60
   $sessionHome = [string](Get-ObjectValue $Record 'session_codex_home' $CodexHome)
@@ -3066,7 +3087,7 @@ function New-NtfyPayload {
   $hasDistinctThreadTitle = $false
   if ($Config.includeThreadTitle) {
     $provider = [string](Get-ObjectValue $Record 'provider' 'codex')
-    $threadTitleValue = if ($provider -eq 'claude') {
+    $threadTitleValue = if ($provider -in @('claude','openclaude')) {
       Get-ClaudeThreadTitle -TranscriptPath ([string](Get-ObjectValue $Record 'candidate_rollout_path' '')) -SessionId ([string]$Record.thread_id)
     } else {
       Get-ThreadTitle -ThreadId $Record.thread_id -SessionHome $sessionHome -SqliteHome $sessionSqliteHome
@@ -3096,7 +3117,7 @@ function New-NtfyPayload {
   $context = $metadata -join (" $MiddleDot ")
 
   $summary = ''
-  if ($Config.includeMessage -and -not $isClaudeFailure) {
+  if ($Config.includeMessage -and -not $isClaudeFailure -and -not $isOpenClaudeFailure) {
     $rawMessage = [string](Get-FirstObjectValue $event @('last-assistant-message', 'last_assistant_message'))
     if ($Config.markdown) {
       $summary = Sanitize-NotificationText -Text $rawMessage -MaxLength $Config.maxMessageChars -PreserveLines
@@ -3155,6 +3176,9 @@ function New-NtfyPayload {
     # StopFailure.last_assistant_message is the rendered API error, not a
     # conversational answer. Never forward it, even for an older queued record.
     $payload['message'] = 'Claude stopped with an error.'
+    $payload['tags'] = @('warning')
+  } elseif ($isOpenClaudeFailure) {
+    $payload['message'] = 'OpenClaude stopped with an error.'
     $payload['tags'] = @('warning')
   } elseif (-not [string]::IsNullOrWhiteSpace([string](Get-ObjectValue $Record 'terminal_error_kind' ''))) {
     $payload['message'] = 'Codex stopped with an error.'
@@ -6121,6 +6145,8 @@ function Assert-QueuedRecord {
   $candidateKind = [string](Get-ObjectValue $Record 'candidate_kind' 'legacy')
   $supportedKinds = if ($provider -eq 'claude') {
     @('claude_stop', 'claude_stop_failure')
+  } elseif ($provider -eq 'openclaude') {
+    @('openclaude_stop', 'openclaude_failure')
   } elseif ($provider -eq 'codex') {
     @('legacy', 'hook_stop', 'rollout_watch', 'rollout_probe')
   } else { @() }
@@ -6132,8 +6158,16 @@ function Assert-QueuedRecord {
     throw 'queue item has an invalid key'
   }
   $sequenceId = [string](Get-ObjectValue $Record 'sequence_id' '')
-  if ($sequenceId -notmatch '^(?:codex|claude)-[0-9a-f]{32}$') {
+  if ($sequenceId -notmatch '^(?:codex|claude|openclaude)-[0-9a-f]{32}$') {
     throw 'queue item has an invalid sequence ID'
+  }
+  if ($provider -ceq 'openclaude' -and (
+      -not (Test-AttentionGuid (Get-ObjectValue $Record 'thread_id')) -or
+      -not (Test-AttentionGuid (Get-ObjectValue $Record 'turn_id')) -or
+      -not (Test-AttentionGuid (Get-ObjectValue $Record 'openclaude_arm')) -or
+      -not (Test-AttentionGuid (Get-ObjectValue $Record 'openclaude_assistant_id')) -or
+      $key -cne (Get-StrongEventKey -Provider openclaude -ThreadId $Record.thread_id -TurnId $Record.turn_id))) {
+    throw 'queue item has an invalid OpenClaude identity'
   }
   $event = Get-ObjectValue $Record 'event'
   if ($null -eq $event -or $event -is [string]) {
@@ -6938,7 +6972,19 @@ function Invoke-OutboxDeliveryPass {
     $isClaudeFailure = [string](Get-ObjectValue $record 'provider' 'codex') -ceq 'claude' -and (Test-ClaudeStopFailureRecord -Record $record)
     if ($isClaudeFailure) { Clear-ClaudeStopFailurePreview -Record $record }
     $stageStart = [Diagnostics.Stopwatch]::GetTimestamp()
-    $attentionDisposition = if ($isClaudeFailure) { 'normal' }
+    $isOpenClaude = [string](Get-ObjectValue $record 'provider' 'codex') -ceq 'openclaude'
+    if ($isOpenClaude -and -not $isNetworkRetry) {
+      $current = Test-OpenClaudeDeliveryCurrent -Record $record
+      if ($current -ceq 'superseded') {
+        Move-ToSuppressed -Path $file.FullName -Record $record -Reason 'superseded'
+        continue
+      }
+      if ($current -cne 'current') {
+        Update-OutboxNextDue -Cycle $Cycle -DueUnixMs ($nowMs + 1000)
+        continue
+      }
+    }
+    $attentionDisposition = if ($isClaudeFailure -or $isOpenClaude) { 'normal' }
       else { Get-AttentionCompletionDisposition -Record $record -Config $Config }
     Write-SlowOutboxStage -Stage attention -Key $record.key -StartedTicks $stageStart
     if ($attentionDisposition -eq 'attention-pause') {
@@ -7423,8 +7469,197 @@ function Show-Doctor {
   $result | ConvertTo-Json -Depth 5
 }
 
+function Import-OpenClaudeHookEvidence {
+  if (Get-Command Get-OpenClaudeTranscriptEvidence -CommandType Function -ErrorAction SilentlyContinue) { return }
+  $helper = Join-Path $PSScriptRoot 'openclaude-hooks.ps1'
+  $item = Get-Item -LiteralPath $helper -Force -ErrorAction Stop
+  if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    throw 'OpenClaude transcript helper is not a regular file.'
+  }
+  . $helper
+  # Imports from a function have a shorter lifetime than the next hook/worker
+  # operation. Publish exactly the two reviewed entry points and their helpers.
+  foreach ($name in @('Resolve-OpenClaudeHookTranscript','Get-OpenClaudeHookMessageText','Test-OpenClaudeControlUser','Get-OpenClaudeTranscriptEvidence')) {
+    $fn = Get-Command -Name $name -CommandType Function -ErrorAction Stop
+    if ($fn.ScriptBlock.File -ine $item.FullName) { throw 'OpenClaude helper function did not resolve to the installed file.' }
+    Set-Item -Path ('Function:script:' + $name) -Value $fn.ScriptBlock
+  }
+}
+
+function Read-OpenClaudeHookLine {
+  # Interactive OpenClaude keeps stdin open for a future hook prompt. Reading
+  # to EOF would deadlock its Stop and UserPromptSubmit hooks.
+  $inputStream = [Console]::OpenStandardInput()
+  $line = New-Object IO.MemoryStream
+  try {
+    while ($line.Length -lt 524288) {
+      $byte = $inputStream.ReadByte()
+      if ($byte -lt 0 -or $byte -eq 10) {
+        return $Utf8StrictNoBom.GetString($line.ToArray()).TrimStart([char]0xfeff).TrimEnd([char]13)
+      }
+      $line.WriteByte([byte]$byte)
+    }
+    throw 'OpenClaude hook input exceeded its byte limit.'
+  } finally { $line.Dispose() }
+}
+
+function Get-OpenClaudeHookStatePath {
+  param([string]$ProfileRoot, [string]$SessionId)
+  $id = Get-Sha256Hex ('openclaude/session/v1|' + ([IO.Path]::GetFullPath($ProfileRoot).TrimEnd('\','/')).ToLowerInvariant() + '|' + $SessionId)
+  return Join-Path $ClaudeSessionsDir ($id + '.json')
+}
+
+function Read-OpenClaudeHookState {
+  param([string]$Path, [string]$SessionId, [string]$TranscriptPath)
+  try {
+    $state = Read-AttentionJsonFile $Path
+    if ($state.schema -ne 1 -or $state.kind -cne 'openclaude-hook' -or $state.session_id -cne $SessionId -or
+        -not [string]::Equals($state.transcript_path, $TranscriptPath, [StringComparison]::OrdinalIgnoreCase) -or
+        -not (Test-AttentionGuid $state.arm) -or $state.armed_at -le 0 -or $state.managed_skip -isnot [bool]) { return $null }
+    return $state
+  } catch { return $null }
+}
+
+function Get-OpenClaudeTextWitness {
+  param([string]$Text, [string]$Salt)
+  # Only a per-submit witness is retained, never prompt or intermediate text.
+  if ([string]::IsNullOrWhiteSpace($Text) -or $Text.Length -gt 262144) { return '' }
+  return Get-Sha256Hex ($Salt + '|' + (($Text -replace '\r\n?', "`n").Trim()))
+}
+
+function Test-OpenClaudeForegroundWitness {
+  param([object]$State, [object]$Evidence)
+  if ($null -eq $State -or $State.managed_skip -or -not $Evidence.ok -or
+      -not (Test-AttentionGuid $Evidence.foreground_id) -or $Evidence.foreground_id -ceq $State.previous_foreground -or
+      [int64]$Evidence.foreground_timestamp_ms -lt ([int64]$State.armed_at - 30000)) { return $false }
+  return $State.prompt_witness -cne '' -and $State.prompt_witness -ceq (Get-OpenClaudeTextWitness -Text $Evidence.user_text -Salt $State.arm)
+}
+
+function Test-OpenClaudeDeliveryCurrent {
+  param([object]$Record)
+  try {
+    Import-OpenClaudeHookEvidence
+    $path = [string]$Record.candidate_rollout_path
+    $statePath = Get-OpenClaudeHookStatePath -ProfileRoot $Record.session_codex_home -SessionId $Record.thread_id
+    $state = Read-OpenClaudeHookState -Path $statePath -SessionId $Record.thread_id -TranscriptPath $path
+    if ($null -eq $state -or $state.arm -cne $Record.openclaude_arm) { return 'superseded' }
+    $proof = Get-OpenClaudeTranscriptEvidence -TranscriptPath $path -SessionId $Record.thread_id -ProfileRoot $Record.session_codex_home
+    if (-not $proof.ok) { return 'unknown' }
+    $kind = if (Test-OpenClaudeFailureRecord -Record $Record) { 'error' } else { 'final' }
+    if ((Test-OpenClaudeForegroundWitness -State $state -Evidence $proof) -and $proof.kind -ceq $kind -and
+        $proof.foreground_id -ceq $Record.turn_id -and $proof.assistant_id -ceq $Record.openclaude_assistant_id) { return 'current' }
+    return 'superseded'
+  } catch { return 'unknown' }
+}
+
+function Invoke-OpenClaudeNotifyHook {
+  param([object]$InputEvent, [string]$ProfileRoot)
+  if ($null -eq $InputEvent -or $InputEvent -isnot [Management.Automation.PSCustomObject]) { return $false }
+  $hook = Get-ObjectValue $InputEvent 'hook_event_name'
+  $session = Get-ObjectValue $InputEvent 'session_id'
+  $transcript = Get-ObjectValue $InputEvent 'transcript_path'
+  if ($hook -cnotin @('UserPromptSubmit','Stop','StopFailure','Notification') -or -not (Test-AttentionGuid $session) -or
+      $transcript -isnot [string] -or -not [string]::IsNullOrWhiteSpace([string](Get-ObjectValue $InputEvent 'agent_id' ''))) { return $false }
+  $notice = Get-ObjectValue $InputEvent 'notification_type'
+  if ($hook -ceq 'Notification' -and $notice -cnotin @('idle_prompt','permission_prompt')) { return $false }
+  $profile = [IO.Path]::GetFullPath($ProfileRoot).TrimEnd('\','/')
+  # The configured root is a hook argument, not user-controlled JSON. A
+  # clean/alternate executable profile may intentionally disable all hooks.
+  $nativeProfile = [string]$env:CLAUDE_CONFIG_DIR
+  if (-not [string]::IsNullOrWhiteSpace($nativeProfile) -and
+      -not [string]::Equals($profile, [IO.Path]::GetFullPath($nativeProfile).TrimEnd('\','/'), [StringComparison]::OrdinalIgnoreCase)) { return $false }
+  $path = Resolve-OpenClaudeHookTranscript -TranscriptPath $transcript -SessionId $session -ProfileRoot $profile -AllowMissing:($hook -ceq 'UserPromptSubmit')
+  if ([string]::IsNullOrWhiteSpace($path)) { return $false }
+  $statePath = Get-OpenClaudeHookStatePath -ProfileRoot $profile -SessionId $session
+  $stateLock = [pscustomobject]@{lock_path = [IO.Path]::ChangeExtension($statePath, '.lock')}
+  $cwd = [string](Get-ObjectValue $InputEvent 'cwd' '')
+  $managedMarker = [Environment]::GetEnvironmentVariable('CODEX_NTFY_AUDNCODE_RECOVERY_MARKER')
+  $managedAttempt = if ([string]::IsNullOrWhiteSpace($managedMarker)) { '' } else { Get-Sha256Hex $managedMarker }
+  return [bool](Invoke-WithClaudeSessionLock -Info $stateLock -Action {
+    param($identity, $profilePath, $jsonl, $stateFile, $hookKind, $noticeKind, $hookData, $project, $attempt)
+    $old = Read-OpenClaudeHookState -Path $stateFile -SessionId $identity -TranscriptPath $jsonl
+    $proof = Get-OpenClaudeTranscriptEvidence -TranscriptPath $jsonl -SessionId $identity -ProfileRoot $profilePath
+    if ($hookKind -ceq 'UserPromptSubmit') {
+      $arm = [Guid]::NewGuid().ToString('D')
+      $text = Get-ObjectValue $hookData 'prompt'
+      $witness = if ($text -is [string]) { Get-OpenClaudeTextWitness -Text $text -Salt $arm } else { '' }
+      if ($attempt -cne '' -and $null -ne $old -and $old.managed_attempt -ceq $attempt -and $old.managed_skip -and
+          $old.previous_foreground -ceq [string]$proof.foreground_id -and $text -is [string] -and
+          $old.prompt_witness -ceq (Get-OpenClaudeTextWitness -Text $text -Salt $old.arm)) { return $false }
+      $skip = $attempt -cne '' -and ($null -eq $old -or $old.managed_attempt -cne $attempt)
+      Write-JsonAtomic -Path $stateFile -Value ([ordered]@{
+        schema = 1; kind = 'openclaude-hook'; session_id = $identity; transcript_path = $jsonl
+        arm = $arm; armed_at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(); prompt_witness = $witness
+        previous_foreground = [string]$proof.foreground_id; managed_attempt = $attempt; managed_skip = [bool]$skip
+        stop_kind = ''; stop_witness = ''; stop_id = ''; stop_cursor = ''; stop_at = [int64]0
+      })
+      return $false
+    }
+    if ($noticeKind -ceq 'permission_prompt') {
+      if (-not $proof.ok -or $proof.kind -cne 'question' -or -not (Test-AttentionGuid $proof.foreground_id)) { return $false }
+      $question = Get-ClaudeAttentionState -TranscriptPath $jsonl -ThreadId $identity -ExpectedTurnId $proof.foreground_id
+      if ($question.state -cne 'waiting' -or $question.turn_id -cne $proof.foreground_id) { return $false }
+      return Add-AttentionCandidate -Probe $question -Provider openclaude -TranscriptPath $jsonl -EventSessionHome $profilePath -Cwd $project -EventOrigin 'OpenClaude' -Config (Get-Config)
+    }
+    if ($null -eq $old -or $old.managed_attempt -cne $attempt -or $old.managed_skip -or $old.prompt_witness -ceq '') { return $false }
+    if ($hookKind -cin @('Stop','StopFailure')) {
+      if ($hookKind -ceq 'StopFailure' -and $attempt -cne '') { return $false }
+      $value = if ($hookKind -ceq 'Stop') { Get-ObjectValue $hookData 'last_assistant_message' } else { Get-ObjectValue $hookData 'error' }
+      if ($value -isnot [string] -or [string]::IsNullOrWhiteSpace($value)) { return $false }
+      if ($hookKind -ceq 'StopFailure' -and $value -cnotmatch '^[a-z][a-z0-9_]{0,63}$') { return $false }
+      $old.stop_kind = $hookKind
+      $old.stop_witness = Get-OpenClaudeTextWitness -Text $value -Salt $old.arm
+      $old.stop_at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+      $matchesStop = $proof.kind -ceq 'final' -and $hookKind -ceq 'Stop' -and
+        $old.stop_witness -ceq (Get-OpenClaudeTextWitness -Text $proof.assistant_text -Salt $old.arm)
+      $matchesFailure = $proof.kind -ceq 'error' -and $hookKind -ceq 'StopFailure' -and
+        $old.stop_witness -ceq (Get-OpenClaudeTextWitness -Text $proof.error_kind -Salt $old.arm)
+      $old.stop_id = if (($matchesStop -or $matchesFailure) -and
+          (Test-OpenClaudeForegroundWitness -State $old -Evidence $proof)) { $proof.assistant_id } else { '' }
+      # Stop can race this turn's transcript flush. Until it appears, retain
+      # only the observed physical root cursor. Confirm no intervening work
+      # if the later idle hook has to bind a freshly persisted assistant.
+      Set-RecordValue -Record $old -Name 'stop_cursor' -Value ([string]$proof.root_tip_id)
+      Write-JsonAtomic -Path $stateFile -Value $old
+      return $false
+    }
+    if ($noticeKind -cne 'idle_prompt' -or -not (Test-OpenClaudeForegroundWitness -State $old -Evidence $proof) -or
+        -not (Test-AttentionGuid $proof.assistant_id) -or [int64]$old.stop_at -lt [int64]$old.armed_at -or
+        ($old.stop_id -cne '' -and $old.stop_id -cne $proof.assistant_id) -or
+        ($old.stop_id -ceq '' -and ($old.stop_cursor -ceq '' -or $old.stop_cursor -cne $proof.assistant_parent_id -or
+          [Math]::Abs([int64]$old.stop_at - [int64]$proof.assistant_timestamp_ms) -gt 30000))) { return $false }
+    $successful = $old.stop_kind -ceq 'Stop' -and $proof.kind -ceq 'final' -and $proof.assistant_text.Trim() -cne 'CONTEXT READY' -and
+      $old.stop_witness -ceq (Get-OpenClaudeTextWitness -Text $proof.assistant_text -Salt $old.arm)
+    $failed = $attempt -ceq '' -and $old.stop_kind -ceq 'StopFailure' -and $proof.kind -ceq 'error' -and
+      $old.stop_witness -ceq (Get-OpenClaudeTextWitness -Text $proof.error_kind -Salt $old.arm)
+    if (-not $successful -and -not $failed) { return $false }
+    $config = Get-Config
+    $event = [pscustomobject]@{
+      'thread-id' = $identity; 'turn-id' = $proof.foreground_id; cwd = $project; transcript_path = $jsonl
+      'last-assistant-message' = if ($successful) { $proof.assistant_text } else { '' }
+      'completion-event-type' = if ($successful) { 'task_complete' } else { 'turn_aborted' }
+    }
+    $record = New-EventRecord -Event $event -EventOrigin 'OpenClaude' -EventSessionHome $profilePath -EventSqliteHome $profilePath `
+      -EventClassification root -EventIncludeMessage $config.includeMessage -Provider openclaude `
+      -CandidateKind $(if ($successful) { 'openclaude_stop' } else { 'openclaude_failure' }) -SourceEvent $old.stop_kind
+    # Keep path exact: the common display-text sanitizer is not a path parser.
+    $record.candidate_rollout_path = $jsonl
+    Set-RecordValue -Record $record -Name 'openclaude_arm' -Value $old.arm
+    Set-RecordValue -Record $record -Name 'openclaude_assistant_id' -Value $proof.assistant_id
+    [void](Add-OutboxEvent -Record $record)
+    return $true
+  } -Arguments @($session, $profile, $path, $statePath, $hook, $notice, $InputEvent, $cwd, $managedAttempt))
+}
+
 try {
   Ensure-RuntimeDirectories
+  if ($OpenClaudeHook) {
+    Import-OpenClaudeHookEvidence
+    $event = ConvertTo-NotificationEvent -Raw (Read-OpenClaudeHookLine)
+    if (Invoke-OpenClaudeNotifyHook -InputEvent $event -ProfileRoot $OpenClaudeHome) { Start-DetachedWorker }
+    Write-Output '{}'
+    exit 0
+  }
   if ($Doctor) {
     Show-Doctor
     exit 0
@@ -7766,6 +8001,11 @@ try {
   }
   exit 0
 } catch {
+  if ($OpenClaudeHook) {
+    Write-RuntimeLog 'OpenClaude hook could not complete its notifier update.'
+    Write-Output '{}'
+    exit 0
+  }
   Write-RuntimeLog "hook error: $(Sanitize-NotificationText -Text $_.Exception.Message -MaxLength 500)"
   if ($HookEvent -or $ClaudeHook) {
     if ($BridgeFallback) { exit 1 }
