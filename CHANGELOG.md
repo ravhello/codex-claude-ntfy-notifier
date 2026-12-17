@@ -19,6 +19,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Restructured the README around the demo and quick start, and moved advanced
   setup, configuration and diagnostics to a dedicated reference.
 
+## [2.6.3] - 2026-12-17
+
+### Fixed
+
+- Claude Code terminal API errors use a single warning with a generic body. The API error text is not a response preview and is not copied into new queue entries or notifications.
+- Claude Code error hooks without a prompt ID can use a fresh, session-bound terminal transcript record to recover the active prompt identity. Intermediate errors, stale transcripts, and unverified turns do not trigger this fallback.
+
 ## [2.6.2] - 2026-12-16
 
 ### Fixed

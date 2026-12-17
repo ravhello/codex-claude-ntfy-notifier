@@ -3349,8 +3349,9 @@ $publicState = $publicProbe.state
         payloads = self.wait_for_payloads(3)
         self.assertEqual(len(payloads), 3)
         self.assertEqual(len({payload["sequence_id"] for payload in payloads}), 3)
-        self.assertTrue(any("Rate limit reached" in payload["message"] for payload in payloads))
-        failed_payload = next(payload for payload in payloads if "Rate limit reached" in payload["message"])
+        self.assertNotIn("Rate limit reached", json.dumps(payloads))
+        failed_payload = next(payload for payload in payloads if payload["message"] == "Claude stopped with an error.")
+        self.assertEqual(failed_payload["message"], "Claude stopped with an error.")
         self.assertEqual(failed_payload["tags"], ["warning"])
 
     def test_modern_stop_for_a_descendant_is_suppressed(self) -> None:

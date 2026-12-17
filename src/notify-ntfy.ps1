@@ -32,7 +32,7 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$ScriptVersion = '2.6.2'
+$ScriptVersion = '2.6.3'
 $MaxNtfyMessageBytes = 3500
 $SyntheticTestThreadId = '00000000-0000-4000-8000-000000000001'
 $ChatGptTaskUrlPrefix = 'https://chatgpt.com/codex/tasks/'
@@ -853,7 +853,7 @@ function New-EventRecord {
   $storedEvent = [ordered]@{
     type = 'agent-turn-complete'
     cwd = Sanitize-NotificationText -Text ([string](Get-FirstObjectValue $Event @('cwd', 'working-directory', 'working_directory'))) -MaxLength 1000
-    'last-assistant-message' = if ($EventIncludeMessage) {
+    'last-assistant-message' = if ($EventIncludeMessage -and -not ($Provider -ceq 'claude' -and $CandidateKind -ceq 'claude_stop_failure' -and $SourceEvent -ceq 'StopFailure')) {
       Sanitize-NotificationText -Text ([string](Get-FirstObjectValue $Event @('last-assistant-message', 'last_assistant_message'))) -MaxLength 4000 -PreserveLines
     } else { '' }
   }
@@ -903,6 +903,21 @@ function Test-IsStopEvidence {
   if ([string](Get-ObjectValue $Record 'provider' 'codex') -eq 'claude') { return $true }
   return [string](Get-ObjectValue $Record 'source_event' '') -eq 'Stop' -or
     [string](Get-ObjectValue $Record 'candidate_kind' '') -eq 'hook_stop'
+}
+
+function Test-ClaudeStopFailureRecord {
+  param([object]$Record)
+  return [string](Get-ObjectValue $Record 'provider' '') -ceq 'claude' -and
+    [string](Get-ObjectValue $Record 'candidate_kind' '') -ceq 'claude_stop_failure' -and
+    [string](Get-ObjectValue $Record 'source_event' '') -ceq 'StopFailure'
+}
+
+function Clear-ClaudeStopFailurePreview {
+  param([object]$Record)
+  if (-not (Test-ClaudeStopFailureRecord -Record $Record)) { return }
+  $failureEvent = Get-ObjectValue $Record 'event'
+  if ($failureEvent -is [Collections.IDictionary]) { $failureEvent['last-assistant-message'] = '' }
+  elseif ($null -ne $failureEvent) { Set-RecordValue -Record $failureEvent -Name 'last-assistant-message' -Value '' }
 }
 
 function Invoke-WithRecordMutationLock {
@@ -1131,9 +1146,7 @@ function Add-CandidateEvent {
   )
 
   $provider = [string](Get-ObjectValue $Record 'provider' 'codex')
-  $kind = [string](Get-ObjectValue $Record 'candidate_kind' '')
-  if ($Config.idleDetectionMode -eq 'off' -and
-      -not ($provider -eq 'claude' -and $kind -ne 'claude_stop_failure')) {
+  if ($Config.idleDetectionMode -eq 'off' -and $provider -ne 'claude') {
     return Add-OutboxEvent -Record $Record
   }
   return Add-PendingEvent -Record $Record
@@ -2862,6 +2875,118 @@ function Get-ClaudeGoalTranscriptState {
   return $unknown
 }
 
+function Test-ClaudeFailureTranscriptPath {
+  param([string]$Path, [string]$ExpectedPath)
+  if ([string]::IsNullOrWhiteSpace($Path) -or [string]::IsNullOrWhiteSpace($ExpectedPath)) { return $false }
+  try {
+    $actual = [IO.Path]::GetFullPath((ConvertTo-NormalizedWatchPath -Path $Path))
+    $expected = [IO.Path]::GetFullPath((ConvertTo-NormalizedWatchPath -Path $ExpectedPath))
+    if ([string]::Equals($actual, $expected, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    $actualItem = Get-Item -LiteralPath $actual -Force -ErrorAction Stop
+    $expectedItem = Get-Item -LiteralPath $expected -Force -ErrorAction Stop
+    return -not $actualItem.PSIsContainer -and -not $expectedItem.PSIsContainer -and
+      -not ($actualItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+      -not ($expectedItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+      [string]::Equals($actualItem.FullName, $expectedItem.FullName, [StringComparison]::OrdinalIgnoreCase)
+  } catch { return $false }
+}
+
+function Get-ClaudeStopFailureTranscriptProof {
+  param([string]$SessionId, [string]$TranscriptPath, [object]$SessionState, [string]$HookError,
+    [int64]$NowUnixMs = ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()))
+  # This is an attestation for a current StopFailure hook, never a scanner or
+  # permission to infer an error merely because one exists in old history.
+  $unknown = [pscustomobject]@{ proven = $false; prompt_id = ''; epoch = [int64]0; error_uuid = ''; retryable = $false }
+  $allowed = @('rate_limit','authentication_failed','oauth_org_not_allowed','account_on_hold','billing_error',
+    'invalid_request','model_not_found','server_error','max_output_tokens','cloud_credential_error','unknown')
+  if (-not (Test-AttentionGuid $SessionId) -or $HookError -cnotin $allowed -or $null -eq $SessionState) { return $unknown }
+  try {
+    $prompt = Get-ObjectValue $SessionState 'prompt_id'
+    $epoch = Get-ObjectValue $SessionState 'epoch'
+    $busyAt = Get-ObjectValue $SessionState 'busy_unix_ms'
+    $schema = Get-ObjectValue $SessionState 'schema'
+    if ([string](Get-ObjectValue $SessionState 'session_id' '') -cne $SessionId -or
+        ($schema -isnot [int] -and $schema -isnot [int64]) -or $schema -ne 1 -or
+        -not (Test-AttentionGuid $prompt) -or ($epoch -isnot [int] -and $epoch -isnot [int64]) -or $epoch -le 0 -or
+        ($busyAt -isnot [int] -and $busyAt -isnot [int64]) -or $busyAt -le 0 -or
+        -not (Test-ClaudeFailureTranscriptPath -Path $TranscriptPath -ExpectedPath ([string](Get-ObjectValue $SessionState 'transcript_path' ''))) -or
+        [IO.Path]::GetFileNameWithoutExtension($TranscriptPath) -cne $SessionId) { return $unknown }
+    $unknown.retryable = $true
+    # Missing-prompt proof belongs to the synchronous hook. A current lineage
+    # outside this prompt-sized bound is unknown, never historical authority.
+    $snapshot = Read-AttentionSnapshot -TranscriptPath $TranscriptPath -Provider claude -MaxBytes 1048576
+    if (-not $snapshot.ok) { return $unknown }
+    $nodes = @{}; $leaf = ''; $latestRootOrder = -1
+    foreach ($frame in $snapshot.frames) {
+      if ($frame.invalid) { return $unknown }
+      $entry = $frame.value; $type = [string](Get-ObjectValue $entry 'type' '')
+      if ($type -ceq 'last-prompt') {
+        $explicit = Get-ObjectValue $entry 'explicit'
+        if ($null -ne $explicit -and $explicit -isnot [bool]) { return $unknown }
+        if ($explicit -eq $true) {
+          $selected = Get-ObjectValue $entry 'leafUuid'
+          if (-not (Test-AttentionGuid $selected)) { return $unknown }
+          $leaf = $selected
+        }
+        continue
+      }
+      if ($type -cnotin @('user','assistant','system','attachment')) { continue }
+      $sidechain = Get-ObjectValue $entry 'isSidechain'
+      if ($sidechain -isnot [bool]) { return $unknown }
+      if ($sidechain) { continue }
+      $id = Get-ObjectValue $entry 'uuid'; $parent = $entry.PSObject.Properties['parentUuid']
+      if ([string](Get-ObjectValue $entry 'sessionId' '') -cne $SessionId -or -not (Test-AttentionGuid $id) -or
+          $null -eq $parent -or ($null -ne $parent.Value -and -not (Test-AttentionGuid $parent.Value))) { return $unknown }
+      if ($nodes.ContainsKey($id) -and $nodes[$id].hash -cne $frame.hash) { return $unknown }
+      $nodes[$id] = $frame; $leaf = $id; $latestRootOrder = [int]$frame.order
+    }
+    if ([string]::IsNullOrWhiteSpace($leaf) -or -not $nodes.ContainsKey($leaf)) { return $unknown }
+    # A branch directive cannot resurrect an API error after later root work.
+    # Missing-ID terminal proof must still be the current physical root tip.
+    if ([int]$nodes[$leaf].order -ne $latestRootOrder) { return $unknown }
+    $errorNode = $nodes[$leaf].value; $message = Get-ObjectValue $errorNode 'message'
+    $transientProperty = $errorNode.PSObject.Properties['apiErrorIsTransient']
+    if ([string](Get-ObjectValue $errorNode 'type' '') -cne 'assistant' -or
+        (Get-ObjectValue $errorNode 'isApiErrorMessage') -isnot [bool] -or -not $errorNode.isApiErrorMessage -or
+        [string](Get-ObjectValue $errorNode 'error' '') -cne $HookError -or
+        [string](Get-ObjectValue $message 'role' '') -cne 'assistant' -or
+        [string](Get-ObjectValue $message 'stop_reason' '') -cnotin @('refusal','stop_sequence') -or
+        ($null -ne $transientProperty -and ($transientProperty.Value -isnot [bool] -or $transientProperty.Value))) { return $unknown }
+    $errorAt = Get-LifecycleTimestampUnixMs -Envelope $errorNode
+    if ($errorAt -lt $busyAt -or $errorAt -gt $NowUnixMs -or $NowUnixMs - $errorAt -gt 30000) { return $unknown }
+    $seen = @{}
+    while (-not [string]::IsNullOrWhiteSpace($leaf)) {
+      if ($seen.ContainsKey($leaf) -or -not $nodes.ContainsKey($leaf)) { return $unknown }
+      $seen[$leaf] = $true; $entry = $nodes[$leaf].value
+      if ([string](Get-ObjectValue $entry 'type' '') -ceq 'user') {
+        $userMessage = Get-ObjectValue $entry 'message'; $content = Get-AttentionValue $userMessage 'content'
+        if ([string](Get-ObjectValue $userMessage 'role' '') -cne 'user') { return $unknown }
+        $isResult = $content -is [array] -and @($content | Where-Object { [string](Get-ObjectValue $_ 'type' '') -ceq 'tool_result' }).Count -gt 0
+        if (-not $isResult) {
+          $metaProperty = $entry.PSObject.Properties['isMeta']
+          if ($null -ne $metaProperty -and $metaProperty.Value -isnot [bool]) { return $unknown }
+          if ($null -ne $metaProperty -and $metaProperty.Value) {
+            $leaf = [string](Get-ObjectValue $entry 'parentUuid' '')
+            continue
+          }
+          $hasText = if ($content -is [string]) { -not [string]::IsNullOrWhiteSpace($content) }
+            elseif ($content -is [array]) {
+              @($content | Where-Object {
+                [string](Get-ObjectValue $_ 'type' '') -cin @('text','input_text') -and
+                (Get-ObjectValue $_ 'text') -is [string] -and -not [string]::IsNullOrWhiteSpace([string](Get-ObjectValue $_ 'text' ''))
+              }).Count -gt 0
+            } else { $false }
+          if (-not $hasText -or
+              [string](Get-ObjectValue $entry 'promptId' '') -cne $prompt) { return $unknown }
+          return [pscustomobject]@{ proven = $true; prompt_id = [string]$prompt; epoch = [int64]$epoch; error_uuid = [string]$errorNode.uuid }
+        }
+      }
+      $leaf = [string](Get-ObjectValue $entry 'parentUuid' '')
+    }
+  } catch { return $unknown }
+  return $unknown
+}
+
 function Get-CodexTerminalErrorKind {
   param([object]$Payload, [string]$EventType = 'task_complete')
   if ($EventType -cne 'task_complete' -or $Payload -isnot [pscustomobject] -or [string](Get-ObjectValue $Payload 'type' '') -cne 'task_complete') { return '' }
@@ -2891,6 +3016,7 @@ function Get-LifecycleTimestampUnixMs {
 function Get-CompletionLabel {
   param([object]$Record)
 
+  if ([string](Get-ObjectValue $Record 'provider' 'codex') -ceq 'claude' -and (Test-ClaudeStopFailureRecord -Record $Record)) { return 'error' }
   $goal = ([string](Get-ObjectValue $Record 'goal_status' '')).Trim().ToLowerInvariant()
   if (-not [string]::IsNullOrWhiteSpace([string](Get-ObjectValue $Record 'terminal_error_kind' ''))) { return 'error' }
   switch ($goal) {
@@ -2922,6 +3048,7 @@ function New-NtfyPayload {
   )
 
   $event = $Record.event
+  $isClaudeFailure = [string](Get-ObjectValue $Record 'provider' 'codex') -ceq 'claude' -and (Test-ClaudeStopFailureRecord -Record $Record)
   $cwd = [string](Get-FirstObjectValue $event @('cwd', 'working-directory', 'working_directory'))
   $project = Sanitize-NotificationText -Text (Get-ProjectName $cwd) -MaxLength 60
   $sessionHome = [string](Get-ObjectValue $Record 'session_codex_home' $CodexHome)
@@ -2964,7 +3091,7 @@ function New-NtfyPayload {
   $context = $metadata -join (" $MiddleDot ")
 
   $summary = ''
-  if ($Config.includeMessage) {
+  if ($Config.includeMessage -and -not $isClaudeFailure) {
     $rawMessage = [string](Get-FirstObjectValue $event @('last-assistant-message', 'last_assistant_message'))
     if ($Config.markdown) {
       $summary = Sanitize-NotificationText -Text $rawMessage -MaxLength $Config.maxMessageChars -PreserveLines
@@ -3019,6 +3146,11 @@ function New-NtfyPayload {
     $payload['message'] = 'Reply needed'
     $payload['tags'] = @('question')
     $payload['priority'] = [int](Get-ObjectValue $Config 'attentionPriority' 4)
+  } elseif ($isClaudeFailure) {
+    # StopFailure.last_assistant_message is the rendered API error, not a
+    # conversational answer. Never forward it, even for an older queued record.
+    $payload['message'] = 'Claude stopped with an error.'
+    $payload['tags'] = @('warning')
   } elseif (-not [string]::IsNullOrWhiteSpace([string](Get-ObjectValue $Record 'terminal_error_kind' ''))) {
     $payload['message'] = 'Codex stopped with an error.'
     $payload['tags'] = @('warning')
@@ -4959,7 +5091,10 @@ function Test-RecordIdleGate {
   )
 
   $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-  $attentionDisposition = Get-AttentionCompletionDisposition -Record $Record -Config $Config
+  $isClaudeFailure = [string](Get-ObjectValue $Record 'provider' 'codex') -ceq 'claude' -and (Test-ClaudeStopFailureRecord -Record $Record)
+  if ($isClaudeFailure) { Clear-ClaudeStopFailurePreview -Record $Record }
+  $attentionDisposition = if ($isClaudeFailure) { 'normal' }
+    else { Get-AttentionCompletionDisposition -Record $Record -Config $Config }
   if ($attentionDisposition -eq 'attention-pause') { return New-GateResult -State 'attention-pause' -Reason 'attention-pause' -RetryAtUnixMs $now }
   if ($attentionDisposition -eq 'unknown') { return New-GateResult -State 'busy' -Reason 'attention-awaiting-evidence' -RetryAtUnixMs ($now + 1000) }
   if ([string](Get-ObjectValue $Record 'provider' 'codex') -eq 'claude') {
@@ -6049,6 +6184,7 @@ function Invoke-PendingRecordCommit {
       [string]::IsNullOrWhiteSpace([string](Get-FirstObjectValue $canonical.event @('last-assistant-message','last_assistant_message'))) -and
       [string]::IsNullOrWhiteSpace([string](Get-FirstObjectValue $incomingRecord.event @('last-assistant-message','last_assistant_message')))
     $writeRecord = if ($canonicalIsStop) { $canonical } else { $incomingRecord }
+    if ([string](Get-ObjectValue $writeRecord 'provider' 'codex') -ceq 'claude') { Clear-ClaudeStopFailurePreview -Record $writeRecord }
     if ($canonicalIsStop) {
       foreach ($name in @('next_attempt_unix_ms', 'gate_reason', 'goal_status', 'completion_event_type', 'terminal_error_kind', 'candidate_started_unix_ms', 'candidate_terminal_unix_ms', 'active_descendants', 'descendant_unknown_since', 'candidate_rollout_path', 'rollout_sequence', 'claude_goal_state', 'claude_goal_marker')) {
         $property = $incomingRecord.PSObject.Properties[$name]
@@ -6894,7 +7030,10 @@ function Invoke-OutboxWorker {
           }
         }
 
-        $attentionDisposition = Get-AttentionCompletionDisposition -Record $record -Config $config
+        $isClaudeFailure = [string](Get-ObjectValue $record 'provider' 'codex') -ceq 'claude' -and (Test-ClaudeStopFailureRecord -Record $record)
+        if ($isClaudeFailure) { Clear-ClaudeStopFailurePreview -Record $record }
+        $attentionDisposition = if ($isClaudeFailure) { 'normal' }
+          else { Get-AttentionCompletionDisposition -Record $record -Config $config }
         if ($attentionDisposition -eq 'attention-pause') {
           Move-ToSuppressed -Path $file.FullName -Record $record -Reason 'attention-pause'
           continue
@@ -7271,6 +7410,61 @@ try {
       exit 0
     }
     $sessionState = Read-ClaudeSessionState -SessionId $sessionId
+    if ($hookName -eq 'StopFailure') {
+      $failureKind = Get-ObjectValue $hookInput 'error'
+      if (-not (Test-AttentionGuid $sessionId) -or $failureKind -isnot [string] -or $failureKind -cnotmatch '^[a-z][a-z0-9_]{0,63}$') {
+        Write-RuntimeLog 'ignored malformed Claude StopFailure identity or error kind'
+        Write-Output '{}'
+        exit 0
+      }
+      if (-not [string]::IsNullOrWhiteSpace($transcriptPath) -and
+          ($transcriptPath -match '(?i)(?:^|[\\/])subagents(?:[\\/]|$)' -or [IO.Path]::GetFileName($transcriptPath) -match '^(?i)agent-.+\.jsonl$')) {
+        Write-RuntimeLog 'ignored Claude StopFailure from a subagent transcript'
+        Write-Output '{}'
+        exit 0
+      }
+      $activeTranscript = [string](Get-ObjectValue $sessionState 'transcript_path' '')
+      if (-not [string]::IsNullOrWhiteSpace($transcriptPath) -and -not [string]::IsNullOrWhiteSpace($activeTranscript) -and
+          -not (Test-ClaudeFailureTranscriptPath -Path $transcriptPath -ExpectedPath $activeTranscript)) {
+        Write-RuntimeLog 'ignored Claude StopFailure with conflicting transcript identity'
+        Write-Output '{}'
+        exit 0
+      }
+      if ([string]::IsNullOrWhiteSpace($promptId)) {
+        # Transcript publication is asynchronous. Retry only this narrowly
+        # bound, missing-ID proof for a short wall-clock budget; explicit IDs
+        # never pay this cost and no historical error can become authority.
+        $failureProofClock = New-Object Diagnostics.Stopwatch
+        for ($failureProofAttempt = 0; $failureProofAttempt -lt 5; $failureProofAttempt++) {
+          if ($failureProofAttempt -gt 0) {
+            $failureProofRemaining = 1200 - $failureProofClock.ElapsedMilliseconds
+            if ($failureProofRemaining -le 150) { break }
+            Start-Sleep -Milliseconds ([int][Math]::Min(250, $failureProofRemaining - 50))
+            if ($failureProofClock.ElapsedMilliseconds -ge 1200) { break }
+          }
+          $failureProof = Get-ClaudeStopFailureTranscriptProof -SessionId $sessionId -TranscriptPath $transcriptPath -SessionState $sessionState -HookError $failureKind
+          if ($failureProof.proven -or -not $failureProof.retryable) { break }
+          if ($failureProofAttempt -eq 0) {
+            Write-RuntimeLog 'Claude StopFailure waiting for current terminal transcript proof'
+            # The publication grace follows the first bounded proof. A cold
+            # native-parser compile or diagnostic I/O cannot consume it first.
+            $failureProofClock.Start()
+          } elseif ($failureProofClock.ElapsedMilliseconds -ge 1200) { break }
+        }
+        $failureProofClock.Stop()
+        if (-not $failureProof.proven) {
+          Write-RuntimeLog 'ignored Claude StopFailure without current terminal transcript proof'
+          Write-Output '{}'
+          exit 0
+        }
+        $promptId = [string]$failureProof.prompt_id
+      }
+      if (-not (Test-AttentionGuid $promptId)) {
+        Write-RuntimeLog 'ignored Claude StopFailure without valid prompt identity'
+        Write-Output '{}'
+        exit 0
+      }
+    }
     if ([string]::IsNullOrWhiteSpace($promptId)) {
       # Async hooks without prompt identity cannot be correlated safely after a
       # follow-up prompt. Fail closed instead of manufacturing a weak key.
@@ -7331,11 +7525,8 @@ try {
       $goalState = 'none'
       $goalMarker = ''
     }
-    $lastMessage = [string](Get-FirstObjectValue $hookInput @('last_assistant_message', 'last-assistant-message', 'lastAgentMessage', 'last_agent_message', 'message'))
-    if ($hookName -eq 'StopFailure' -and [string]::IsNullOrWhiteSpace($lastMessage)) {
-      $errorName = Sanitize-NotificationText -Text ([string](Get-ObjectValue $hookInput 'error' 'unknown')) -MaxLength 80
-      $lastMessage = "Claude API error: $errorName"
-    }
+    $lastMessage = if ($hookName -eq 'StopFailure') { '' }
+      else { [string](Get-FirstObjectValue $hookInput @('last_assistant_message', 'last-assistant-message', 'lastAgentMessage', 'last_agent_message', 'message')) }
     $event = [pscustomobject][ordered]@{
       type = 'agent-turn-complete'
       'thread-id' = $sessionId
