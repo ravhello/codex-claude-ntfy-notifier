@@ -160,6 +160,8 @@ Select-String -Path "$HOME\.codex\hooks.json" -Pattern 'notify-ntfy' -ErrorActio
 
 Do not delete all of `hooks.json` and do not edit Codex’s hook trust store. A retained approval does not execute anything without a registered hook command; removing trust entries is outside this uninstall.
 
+If you opted in to OpenCode V2 on Windows, run `./install-opencode.ps1 -Uninstall` before removing the notifier. This only removes the installed notifier plugin, not your OpenCode configuration, credentials or conversations.
+
 #### Remove the optional Claude Code handlers
 
 Skip this block if the notifier was not installed with `-EnableClaudeCode`. If installation used a custom `-CodexHome` or `-ClaudeHome`, set the same absolute directories below instead of the defaults. The managed set can appear under `Stop`, `StopFailure`, `UserPromptSubmit`, `PreToolUse`, and `Notification`. This cleanup removes only handlers carrying the managed `-ClaudeHook` marker and the exact installed script path; all other Claude settings and hooks remain:

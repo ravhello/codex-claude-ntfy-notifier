@@ -181,6 +181,12 @@ For a successful Codex completion, if the completion signal has no text and the 
 
 Claude Code's `StopFailure` signal means the turn ended with an API error. Its message is the provider's error text, not a final answer. The Windows notifier sends one generic warning instead, independent of the preview setting. If the hook has no prompt ID, the notifier briefly waits for the current transcript to confirm that the error belongs to the active prompt. It does not turn intermediate API retry records or partial assistant messages into notifications.
 
+### OpenCode V2 (Windows, opt-in)
+
+Install the notifier normally, then run `./install-opencode.ps1`. This adds the notifier plugin to OpenCode's per-user plugin directory; it does not change `opencode.json(c)` or OpenCode's credentials. The plugin needs to load in the OpenCode server (including the server used by Desktop). Use the existing OpenCode reload or a normal restart when no work is in flight if the running server has not loaded it.
+
+The plugin uses native terminal execution events rather than message streaming or V1 `session.idle`. It ignores child sessions, intermediate steps, recovered errors, and interrupted executions. The notifier's title, preview, and attention settings still apply; task links are Codex-only. Provider error details and question text are not included.
+
 Idle detection reads local Codex lifecycle metadata and read-only SQLite status fields. It queries goal **status**, not the goal objective. The rollout watcher persists path, offset, timestamps, and thread identity—not user prompt bodies. The notifier still needs local read access to Codex rollout files to identify lifecycle markers. With Claude enabled, a memory-bounded reverse scan finds only the newest relevant `goal_status` lifecycle attachment and stores its state plus opaque marker; it does not extract, store, log, or send the goal condition/reason.
 
 Read [Security and privacy](security-and-privacy.md) before enabling message content or copying credentials to remote hosts. Never attach raw config, rollout, database, state, backup, or log files to a public issue.

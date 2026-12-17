@@ -62,6 +62,9 @@ jobs:
       - name: Check browser demo
         run: node --test tests/test_showcase.cjs
 
+      - name: Test OpenCode plugin events
+        run: node --test tests/test_opencode_plugin.cjs
+
       - name: Check documentation links
         run: python tools/check_docs_links.py
 
@@ -111,6 +114,9 @@ jobs:
 
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
+
+      - name: Test OpenCode plugin events
+        run: node --test tests/test_opencode_plugin.cjs
 
       - name: Parse PowerShell with Windows PowerShell 5.1
         shell: powershell

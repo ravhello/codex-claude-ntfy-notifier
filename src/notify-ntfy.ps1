@@ -10,6 +10,7 @@ param(
   [switch]$ReadStdin,
   [switch]$HookEvent,
   [switch]$ClaudeHook,
+  [switch]$OpenCodeHook,
   [switch]$BridgeFallback,
   [switch]$Worker,
   [switch]$Continuous,
@@ -32,7 +33,7 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$ScriptVersion = '2.6.4'
+$ScriptVersion = '2.6.5'
 $MaxNtfyMessageBytes = 3500
 $SyntheticTestThreadId = '00000000-0000-4000-8000-000000000001'
 $ChatGptTaskUrlPrefix = 'https://chatgpt.com/codex/tasks/'
@@ -155,7 +156,7 @@ function Get-Sha256Hex {
 
 function Get-StrongEventKey {
   param(
-    [ValidateSet('codex', 'claude')]
+    [ValidateSet('codex', 'claude', 'opencode')]
     [string]$Provider,
     [string]$ThreadId,
     [string]$TurnId
@@ -827,7 +828,7 @@ function New-EventRecord {
     [bool]$EventIncludeMessage,
     [string]$CandidateKind = 'legacy',
     [string]$SourceEvent = 'agent-turn-complete',
-    [ValidateSet('codex', 'claude')]
+    [ValidateSet('codex', 'claude', 'opencode')]
     [string]$Provider = 'codex'
   )
 
@@ -3053,6 +3054,8 @@ function New-NtfyPayload {
   )
 
   $event = $Record.event
+  $isOpenCode = [string](Get-ObjectValue $Record 'provider' '') -ceq 'opencode'
+  $isOpenCodeFailure = $isOpenCode -and [string](Get-ObjectValue $Record 'candidate_kind' '') -ceq 'opencode_failure'
   $isClaudeFailure = [string](Get-ObjectValue $Record 'provider' 'codex') -ceq 'claude' -and (Test-ClaudeStopFailureRecord -Record $Record)
   $cwd = [string](Get-FirstObjectValue $event @('cwd', 'working-directory', 'working_directory'))
   $project = Sanitize-NotificationText -Text (Get-ProjectName $cwd) -MaxLength 60
@@ -3066,7 +3069,9 @@ function New-NtfyPayload {
   $hasDistinctThreadTitle = $false
   if ($Config.includeThreadTitle) {
     $provider = [string](Get-ObjectValue $Record 'provider' 'codex')
-    $threadTitleValue = if ($provider -eq 'claude') {
+    $threadTitleValue = if ($isOpenCode) {
+      [string](Get-ObjectValue $Record 'opencode_title' '')
+    } elseif ($provider -eq 'claude') {
       Get-ClaudeThreadTitle -TranscriptPath ([string](Get-ObjectValue $Record 'candidate_rollout_path' '')) -SessionId ([string]$Record.thread_id)
     } else {
       Get-ThreadTitle -ThreadId $Record.thread_id -SessionHome $sessionHome -SqliteHome $sessionSqliteHome
@@ -3096,7 +3101,7 @@ function New-NtfyPayload {
   $context = $metadata -join (" $MiddleDot ")
 
   $summary = ''
-  if ($Config.includeMessage -and -not $isClaudeFailure) {
+  if ($Config.includeMessage -and -not $isClaudeFailure -and -not $isOpenCodeFailure) {
     $rawMessage = [string](Get-FirstObjectValue $event @('last-assistant-message', 'last_assistant_message'))
     if ($Config.markdown) {
       $summary = Sanitize-NotificationText -Text $rawMessage -MaxLength $Config.maxMessageChars -PreserveLines
@@ -3155,6 +3160,9 @@ function New-NtfyPayload {
     # StopFailure.last_assistant_message is the rendered API error, not a
     # conversational answer. Never forward it, even for an older queued record.
     $payload['message'] = 'Claude stopped with an error.'
+    $payload['tags'] = @('warning')
+  } elseif ($isOpenCodeFailure) {
+    $payload['message'] = 'OpenCode stopped with an error.'
     $payload['tags'] = @('warning')
   } elseif (-not [string]::IsNullOrWhiteSpace([string](Get-ObjectValue $Record 'terminal_error_kind' ''))) {
     $payload['message'] = 'Codex stopped with an error.'
@@ -6121,6 +6129,8 @@ function Assert-QueuedRecord {
   $candidateKind = [string](Get-ObjectValue $Record 'candidate_kind' 'legacy')
   $supportedKinds = if ($provider -eq 'claude') {
     @('claude_stop', 'claude_stop_failure')
+  } elseif ($provider -ceq 'opencode') {
+    @('opencode_complete', 'opencode_failure', 'opencode_question')
   } elseif ($provider -eq 'codex') {
     @('legacy', 'hook_stop', 'rollout_watch', 'rollout_probe')
   } else { @() }
@@ -6132,8 +6142,19 @@ function Assert-QueuedRecord {
     throw 'queue item has an invalid key'
   }
   $sequenceId = [string](Get-ObjectValue $Record 'sequence_id' '')
-  if ($sequenceId -notmatch '^(?:codex|claude)-[0-9a-f]{32}$') {
+  if ($sequenceId -notmatch '^(?:codex|claude|opencode)-[0-9a-f]{32}$') {
     throw 'queue item has an invalid sequence ID'
+  }
+  if ($provider -ceq 'opencode') {
+    $question = $candidateKind -ceq 'opencode_question'
+    $expectedNotice = if ($question) { 'attention' } else { '' }
+    $expectedId = if ($question) { '^(?:evt|frm)_[A-Za-z0-9_-]{1,128}$' } else { '^evt_[A-Za-z0-9_-]{1,128}$' }
+    if ([string]$Record.thread_id -cnotmatch '^ses_[A-Za-z0-9_-]{1,128}$' -or
+        [string]$Record.turn_id -cnotmatch $expectedId -or
+        [string](Get-ObjectValue $Record 'source_event' '') -cne 'OpenCodeV2' -or
+        [string](Get-ObjectValue $Record 'notification_kind' '') -cne $expectedNotice -or
+        $key -cne (Get-StrongEventKey -Provider opencode -ThreadId $Record.thread_id -TurnId $Record.turn_id) -or
+        $sequenceId -cne ('opencode-' + $key.Substring(0,32))) { throw 'queue item has an invalid OpenCode identity' }
   }
   $event = Get-ObjectValue $Record 'event'
   if ($null -eq $event -or $event -is [string]) {
@@ -6936,9 +6957,14 @@ function Invoke-OutboxDeliveryPass {
     $actions++
     [void]$Cycle.seen.Add($file.Name)
     $isClaudeFailure = [string](Get-ObjectValue $record 'provider' 'codex') -ceq 'claude' -and (Test-ClaudeStopFailureRecord -Record $record)
+    $isOpenCode = [string](Get-ObjectValue $record 'provider' '') -ceq 'opencode'
+    if ($isOpenCode -and $record.candidate_kind -ceq 'opencode_question' -and -not $Config.attentionNotifications) {
+      Move-ToSuppressed -Path $file.FullName -Record $record -Reason 'attention-disabled'
+      continue
+    }
     if ($isClaudeFailure) { Clear-ClaudeStopFailurePreview -Record $record }
     $stageStart = [Diagnostics.Stopwatch]::GetTimestamp()
-    $attentionDisposition = if ($isClaudeFailure) { 'normal' }
+    $attentionDisposition = if ($isClaudeFailure -or $isOpenCode) { 'normal' }
       else { Get-AttentionCompletionDisposition -Record $record -Config $Config }
     Write-SlowOutboxStage -Stage attention -Key $record.key -StartedTicks $stageStart
     if ($attentionDisposition -eq 'attention-pause') {
@@ -7423,8 +7449,62 @@ function Show-Doctor {
   $result | ConvertTo-Json -Depth 5
 }
 
+function Read-OpenCodeNotifyInput {
+  $inputStream = [Console]::OpenStandardInput()
+  $buffer = New-Object IO.MemoryStream
+  try {
+    while ($buffer.Length -lt 65536) {
+      $next = $inputStream.ReadByte()
+      if ($next -lt 0 -or $next -eq 10) { return $Utf8StrictNoBom.GetString($buffer.ToArray()).TrimEnd([char]13) }
+      $buffer.WriteByte([byte]$next)
+    }
+    throw 'OpenCode notification input was too large.'
+  } finally { $buffer.Dispose() }
+}
+
+function Invoke-OpenCodeNotification {
+  param([object]$InputEvent)
+  if ($InputEvent -isnot [Management.Automation.PSCustomObject] -or
+      @(($InputEvent.PSObject.Properties) | Where-Object Name -CNotIn @('kind','session_id','event_id','title','cwd','preview')).Count -ne 0) {
+    throw 'Invalid OpenCode notification envelope.'
+  }
+  $kind = Get-ObjectValue $InputEvent 'kind'
+  $session = Get-ObjectValue $InputEvent 'session_id'
+  $id = Get-ObjectValue $InputEvent 'event_id'
+  $idPattern = if ($kind -ceq 'question') { '^(?:evt|frm)_[A-Za-z0-9_-]{1,128}$' } else { '^evt_[A-Za-z0-9_-]{1,128}$' }
+  if ($kind -isnot [string] -or $kind -cnotin @('complete','failure','question') -or
+      $session -isnot [string] -or $session -cnotmatch '^ses_[A-Za-z0-9_-]{1,128}$' -or
+      $id -isnot [string] -or $id -cnotmatch $idPattern) {
+    throw 'Invalid OpenCode notification identity.'
+  }
+  foreach ($name in @('title','cwd','preview')) {
+    $value = Get-ObjectValue $InputEvent $name ''
+    if ($value -isnot [string] -or $value.Length -gt 8192) { throw 'Invalid OpenCode notification metadata.' }
+  }
+  $config = Get-Config
+  if ([string]::IsNullOrWhiteSpace($config.topic)) { throw 'Configure the notifier before using the OpenCode plugin.' }
+  if ($kind -ceq 'question' -and -not $config.attentionNotifications) { return }
+  $event = [pscustomobject]@{
+    'thread-id' = $session; 'turn-id' = $id; cwd = (Get-ObjectValue $InputEvent 'cwd' '')
+    'last-assistant-message' = if ($kind -ceq 'complete') { Get-ObjectValue $InputEvent 'preview' '' } else { '' }
+  }
+  $record = New-EventRecord -Event $event -EventOrigin 'OpenCode' -EventSessionHome $CodexHome -EventSqliteHome $CodexHome `
+    -EventClassification root -EventIncludeMessage $config.includeMessage -CandidateKind ('opencode_' + $kind) `
+    -SourceEvent 'OpenCodeV2' -Provider opencode
+  Set-RecordValue -Record $record -Name 'opencode_title' -Value (Sanitize-NotificationText -Text (Get-ObjectValue $InputEvent 'title' '') -MaxLength 60)
+  if ($kind -ceq 'question') { Set-RecordValue -Record $record -Name 'notification_kind' -Value 'attention' }
+  [void](Add-OutboxEvent -Record $record)
+  Start-DetachedWorker
+}
+
 try {
   Ensure-RuntimeDirectories
+  if ($OpenCodeHook) {
+    $inputEvent = ConvertTo-NotificationEvent -Raw (Read-OpenCodeNotifyInput)
+    Invoke-OpenCodeNotification -InputEvent $inputEvent
+    Write-Output '{}'
+    exit 0
+  }
   if ($Doctor) {
     Show-Doctor
     exit 0
@@ -7766,6 +7846,10 @@ try {
   }
   exit 0
 } catch {
+  if ($OpenCodeHook) {
+    Write-RuntimeLog 'OpenCode notification could not be queued.'
+    exit 1
+  }
   Write-RuntimeLog "hook error: $(Sanitize-NotificationText -Text $_.Exception.Message -MaxLength 500)"
   if ($HookEvent -or $ClaudeHook) {
     if ($BridgeFallback) { exit 1 }

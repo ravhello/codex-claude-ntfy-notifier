@@ -19,6 +19,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Restructured the README around the demo and quick start, and moved advanced
   setup, configuration and diagnostics to a dedicated reference.
 
+## [2.6.5] - 2026-12-17
+
+### Added
+
+- Opt-in Windows notifications for OpenCode V2 via its native lifecycle plugin. Terminal root sessions use their verified final response; intermediate steps, tool output, retries and child sessions do not create completion alerts.
+
 ## [2.6.4] - 2026-12-17
 
 ### Fixed
