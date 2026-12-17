@@ -2896,7 +2896,7 @@ function Get-ClaudeStopFailureTranscriptProof {
     [int64]$NowUnixMs = ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()))
   # This is an attestation for a current StopFailure hook, never a scanner or
   # permission to infer an error merely because one exists in old history.
-  $unknown = [pscustomobject]@{ proven = $false; prompt_id = ''; epoch = [int64]0; error_uuid = '' }
+  $unknown = [pscustomobject]@{ proven = $false; prompt_id = ''; epoch = [int64]0; error_uuid = ''; retryable = $false }
   $allowed = @('rate_limit','authentication_failed','oauth_org_not_allowed','account_on_hold','billing_error',
     'invalid_request','model_not_found','server_error','max_output_tokens','cloud_credential_error','unknown')
   if (-not (Test-AttentionGuid $SessionId) -or $HookError -cnotin $allowed -or $null -eq $SessionState) { return $unknown }
@@ -2911,6 +2911,7 @@ function Get-ClaudeStopFailureTranscriptProof {
         ($busyAt -isnot [int] -and $busyAt -isnot [int64]) -or $busyAt -le 0 -or
         -not (Test-ClaudeFailureTranscriptPath -Path $TranscriptPath -ExpectedPath ([string](Get-ObjectValue $SessionState 'transcript_path' ''))) -or
         [IO.Path]::GetFileNameWithoutExtension($TranscriptPath) -cne $SessionId) { return $unknown }
+    $unknown.retryable = $true
     # Missing-prompt proof belongs to the synchronous hook. A current lineage
     # outside this prompt-sized bound is unknown, never historical authority.
     $snapshot = Read-AttentionSnapshot -TranscriptPath $TranscriptPath -Provider claude -MaxBytes 1048576
@@ -7427,7 +7428,22 @@ try {
         exit 0
       }
       if ([string]::IsNullOrWhiteSpace($promptId)) {
-        $failureProof = Get-ClaudeStopFailureTranscriptProof -SessionId $sessionId -TranscriptPath $transcriptPath -SessionState $sessionState -HookError $failureKind
+        # Transcript publication is asynchronous. Retry only this narrowly
+        # bound, missing-ID proof for a short wall-clock budget; explicit IDs
+        # never pay this cost and no historical error can become authority.
+        $failureProofClock = [Diagnostics.Stopwatch]::StartNew()
+        for ($failureProofAttempt = 0; $failureProofAttempt -lt 5; $failureProofAttempt++) {
+          if ($failureProofAttempt -gt 0) {
+            $failureProofRemaining = 1200 - $failureProofClock.ElapsedMilliseconds
+            if ($failureProofRemaining -le 150) { break }
+            Start-Sleep -Milliseconds ([int][Math]::Min(250, $failureProofRemaining - 50))
+            if ($failureProofClock.ElapsedMilliseconds -ge 1200) { break }
+          }
+          $failureProof = Get-ClaudeStopFailureTranscriptProof -SessionId $sessionId -TranscriptPath $transcriptPath -SessionState $sessionState -HookError $failureKind
+          if ($failureProof.proven -or -not $failureProof.retryable -or $failureProofClock.ElapsedMilliseconds -ge 1200) { break }
+          if ($failureProofAttempt -eq 0) { Write-RuntimeLog 'Claude StopFailure waiting for current terminal transcript proof' }
+        }
+        $failureProofClock.Stop()
         if (-not $failureProof.proven) {
           Write-RuntimeLog 'ignored Claude StopFailure without current terminal transcript proof'
           Write-Output '{}'

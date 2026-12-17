@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 import unittest
 import uuid
 
@@ -223,6 +224,66 @@ class ClaudeTerminalErrorTests(unittest.TestCase):
         self.worker(fixture)
         self.assert_generic_warning(fixture, count=2)
         self.assertEqual(len(list((fixture.state / "sent").glob("*.json"))), 2)
+        self.assert_private_data_absent(fixture)
+
+    def test_missing_prompt_id_waits_for_delayed_terminal_transcript_flush(self):
+        fixture = self.fixture()
+        session, foreground, transcript, ordinary = self.create_session(fixture)
+        failure = self.failure(ordinary)
+        failure.pop("prompt_id")
+        process = subprocess.Popen(fixture.claude_hook_command(), env=fixture.env,
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        observed_retry = False
+        output = None
+        try:
+            assert process.stdin is not None
+            process.stdin.write(json.dumps(failure, ensure_ascii=False).encode("utf-8"))
+            process.stdin.close()
+            process.stdin = None
+            # This is the normal sanitized retry diagnostic, not a sleep-based
+            # assumption about process startup or a production test barrier.
+            expected = "Claude StopFailure waiting for current terminal transcript proof"
+            deadline = time.monotonic() + 60
+            while time.monotonic() < deadline:
+                try:
+                    log = read_text_shared_delete(fixture.state / "notify.log", errors="replace")
+                except OSError:
+                    log = ""
+                if expected in log:
+                    observed_retry = True
+                    break
+                if process.poll() is not None:
+                    break
+                time.sleep(0.01)
+            if observed_retry:
+                self.assertIsNone(process.poll(), "the hook must still await durable terminal proof")
+                self.assertEqual(self.payloads(fixture), [])
+                self.assertEqual(list((fixture.state / "pending").glob("*.json")), [])
+                self.assertEqual(list((fixture.state / "outbox").glob("*.json")), [])
+                error_id = str(uuid.uuid4())
+                append(transcript, [node(session, error_id, foreground, "assistant",
+                    [{"type": "text", "text": PRIVATE_RAW}], isApiErrorMessage=True, error="rate_limit"),
+                    {"type": "last-prompt", "sessionId": session, "leafUuid": error_id}])
+            output = process.communicate(timeout=60)
+        finally:
+            if process.poll() is None:
+                process.terminate()
+            if output is None:
+                try:
+                    output = process.communicate(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    output = process.communicate(timeout=10)
+        self.assertTrue(observed_retry, f"hook never awaited missing proof: rc={process.returncode}, output={output!r}\n{fixture.state_debug()}")
+        self.assertEqual(process.returncode, 0, f"output={output!r}\n{fixture.state_debug()}")
+        self.assertEqual(output[0].strip(), b"{}")
+        self.assertNotIn(PRIVATE_MARKER.encode(), output[0] + output[1])
+        self.assert_private_data_absent(fixture)
+        self.worker(fixture)
+        self.assert_generic_warning(fixture)
+        self.hook(fixture, failure)
+        self.worker(fixture)
+        self.assert_generic_warning(fixture)
         self.assert_private_data_absent(fixture)
 
     def test_missing_prompt_id_rejects_unproven_or_stale_terminal_identity(self):
