@@ -1,5 +1,6 @@
 import { homedir } from "node:os"
 import { win32 } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
 
 const START = "session.execution.started"
 const SUCCESS = "session.execution.succeeded"
@@ -15,6 +16,8 @@ const MAX_PREVIEW = 4000
 const MAX_SESSIONS = 128
 const MAX_TRACKED_IDS = 512
 const MAX_PENDING = 24
+const FAILURE_GRACE_MS = 900
+const HISTORICAL_ROOT_TITLE = /^New session - \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 
 const valid = (pattern, value) => typeof value === "string" && pattern.test(value)
 const own = (value, key) => Object.prototype.hasOwnProperty.call(value, key)
@@ -43,7 +46,10 @@ function rootSession(session, id) {
 }
 
 function describe(session) {
-  return { title: limited(session.title, 180), cwd: limited(session.location?.directory, 1000) }
+  // Match OpenCode's compact root label without borrowing the first prompt.
+  const nativeTitle = limited(session.title, 180)
+  return { title: !nativeTitle || HISTORICAL_ROOT_TITLE.test(nativeTitle) ? "New session" : nativeTitle,
+    cwd: limited(session.location?.directory, 1000) }
 }
 
 function matchesTerminal(session, event, outcome) {
@@ -55,14 +61,19 @@ function matchesTerminal(session, event, outcome) {
     idle >= busy && Number.isSafeInteger(event.created) && idle >= event.created && idle <= event.created + 10
 }
 
-function contextFinal(messages, event, start) {
-  if (!Array.isArray(messages)) return undefined
-  const terminalID = event.id.replace(/^evt_/, "msg_")
-  const first = Math.max(0, messages.length - 512)
-  const recent = messages.slice(first)
+function exactIdleIndex(messages, event, outcome) {
+  const recent = Array.isArray(messages) ? messages.slice(-512) : []
   const boundary = recent.findLastIndex((message) => message?.type === "idle")
-  if (boundary < 0 || recent[boundary].id !== terminalID || recent[boundary].outcome !== "succeeded") return undefined
-  if (recent.slice(boundary + 1).some((message) => ["user", "synthetic", "assistant", "shell"].includes(message?.type))) return undefined
+  if (boundary < 0 || recent[boundary].id !== event.id.replace(/^evt_/, "msg_") ||
+      recent[boundary].outcome !== outcome ||
+      recent.slice(boundary + 1).some((message) => ["user", "synthetic", "assistant", "shell"].includes(message?.type))) return undefined
+  return { recent, boundary }
+}
+
+function contextFinal(messages, event, start) {
+  const settled = exactIdleIndex(messages, event, "succeeded")
+  if (!settled) return undefined
+  const { recent, boundary } = settled
   let assistant
   let user
   for (let i = boundary - 1; i >= 0; i--) {
@@ -119,13 +130,17 @@ async function enqueueOnWindows(payload) {
 }
 
 // Side-effect free factory; plugin setup calls it with the real notifier.
-export function createOpenCodeNotifier(ctx, enqueue = enqueueOnWindows) {
+export function createOpenCodeNotifier(ctx, enqueue = enqueueOnWindows, {
+  failureGraceMs = FAILURE_GRACE_MS,
+  sleep = (ms, signal) => delay(ms, undefined, { signal }),
+} = {}) {
   const runs = new Map()
   const latest = new Map()
   const recent = new Map()
   const pending = new Map()
   const closedForms = new Map()
   const background = new Map()
+  const checkingFailures = new Map()
   const controller = new AbortController()
 
   function notice(key, perform) {
@@ -137,6 +152,29 @@ export function createOpenCodeNotifier(ctx, enqueue = enqueueOnWindows) {
       // not fail an OpenCode execution, disclose content, or log credentials.
     }).finally(() => pending.delete(key))
     pending.set(key, job)
+  }
+
+  async function failureIsStillFinal(event, request) {
+    // OpenCode can publish failed, start a queued drain, then settle again
+    // before the first warning reaches the worker. Let that transition settle
+    // without delaying successful answers or genuine questions.
+    if (typeof ctx.session.context !== "function") return false
+    const candidate = new AbortController()
+    checkingFailures.set(request.sessionID, candidate)
+    const signal = AbortSignal.any([controller.signal, candidate.signal, AbortSignal.timeout(4500)])
+    try {
+      await Promise.all([
+        sleep(failureGraceMs, signal),
+        typeof ctx.session.wait === "function" ? ctx.session.wait(request, { signal }) : undefined,
+      ])
+      if (signal.aborted || latest.get(request.sessionID) !== event.durable.seq) return false
+      const messages = await ctx.session.context(request, { signal })
+      const exact = exactIdleIndex(messages, event, "failed")
+      return !signal.aborted && latest.get(request.sessionID) === event.durable.seq &&
+        !!exact && millis(exact.recent[exact.boundary].time?.created) === event.created
+    } finally {
+      if (checkingFailures.get(request.sessionID) === candidate) checkingFailures.delete(request.sessionID)
+    }
   }
 
   async function terminal(event, run, blocked) {
@@ -154,7 +192,7 @@ export function createOpenCodeNotifier(ctx, enqueue = enqueueOnWindows) {
         } catch { /* No speculative text if the exact context is unavailable. */ }
       }
       if (!preview) return false // control-only or unproved informative response
-    }
+    } else if (!(await failureIsStillFinal(event, request))) return false
     const session = await ctx.session.get(request, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(3500)]) })
     if (controller.signal.aborted || latest.get(sessionID) !== event.durable.seq || !rootSession(session, sessionID) ||
         !matchesTerminal(session, event, outcome)) return false
@@ -193,6 +231,7 @@ export function createOpenCodeNotifier(ctx, enqueue = enqueueOnWindows) {
     const seq = event.durable.seq
     if (seq <= (latest.get(sessionID) ?? -1)) return
     if (type === START) {
+      checkingFailures.get(sessionID)?.abort()
       retain(latest, sessionID, seq, MAX_TRACKED_IDS)
       retain(runs, sessionID, { startSeq: seq, created: event.created, step: undefined }, MAX_SESSIONS)
       // Drop older background idle witnesses, without erasing a just-seen
@@ -202,6 +241,7 @@ export function createOpenCodeNotifier(ctx, enqueue = enqueueOnWindows) {
     }
     const run = runs.get(sessionID)
     if (type === "session.deleted" || type === INTERRUPTED || type === SUCCESS || type === FAILURE) {
+      checkingFailures.get(sessionID)?.abort()
       retain(latest, sessionID, seq, MAX_TRACKED_IDS)
       runs.delete(sessionID)
       const witness = background.get(sessionID)

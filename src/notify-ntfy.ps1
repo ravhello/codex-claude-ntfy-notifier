@@ -33,7 +33,7 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$ScriptVersion = '2.6.5'
+$ScriptVersion = '2.6.6'
 $MaxNtfyMessageBytes = 3500
 $SyntheticTestThreadId = '00000000-0000-4000-8000-000000000001'
 $ChatGptTaskUrlPrefix = 'https://chatgpt.com/codex/tasks/'
@@ -3070,7 +3070,10 @@ function New-NtfyPayload {
   if ($Config.includeThreadTitle) {
     $provider = [string](Get-ObjectValue $Record 'provider' 'codex')
     $threadTitleValue = if ($isOpenCode) {
-      [string](Get-ObjectValue $Record 'opencode_title' '')
+      $nativeOpenCodeTitle = ([string](Get-ObjectValue $Record 'opencode_title' '')).Trim()
+      if ([string]::IsNullOrWhiteSpace($nativeOpenCodeTitle) -or
+          $nativeOpenCodeTitle -cmatch '^New session - \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$') { 'New session' }
+      else { $nativeOpenCodeTitle }
     } elseif ($provider -eq 'claude') {
       Get-ClaudeThreadTitle -TranscriptPath ([string](Get-ObjectValue $Record 'candidate_rollout_path' '')) -SessionId ([string]$Record.thread_id)
     } else {

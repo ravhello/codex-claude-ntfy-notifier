@@ -27,8 +27,8 @@ class OpenCodeDeliveryTests(unittest.TestCase):
                                 CODEX_NTFY_TOPIC="test-topic", CODEX_NTFY_TOKEN="", CODEX_NTFY_USER="",
                                 CODEX_NTFY_PASSWORD="", CODEX_NTFY_NO_SPAWN="1")
 
-    def hook(self, kind, event_id, *, preview=None, success=True):
-        data = {"kind": kind, "session_id": "ses_fixture", "event_id": event_id, "title": "Chat OpenCode è 漢"}
+    def hook(self, kind, event_id, *, preview=None, success=True, title="Chat OpenCode è 漢"):
+        data = {"kind": kind, "session_id": "ses_fixture", "event_id": event_id, "title": title, "cwd": r"C:\work\xyz"}
         if preview is not None:
             data["preview"] = preview
         command = [str(contracts.WINDOWS_POWERSHELL), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
@@ -76,6 +76,14 @@ class OpenCodeDeliveryTests(unittest.TestCase):
         self.assertNotIn("PRIVATE_PREVIEW", json.dumps(payloads))
         for path in self.fixture.state.rglob("*.json"):
             self.assertNotIn("PRIVATE_PREVIEW", path.read_text(encoding="utf-8-sig"))
+
+    def test_existing_outbox_with_empty_or_historical_title_uses_compact_open_code_label(self):
+        self.hook("complete", "evt_untitled", title="", preview="Exact final opening")
+        self.hook("question", "frm_historical", title="New session - 2026-12-17T23:31:32.000Z")
+        payloads = self.drain()
+        self.assertEqual(len(payloads), 2)
+        self.assertEqual({p["title"] for p in payloads}, {"New session"})
+        self.assertTrue(any(p["message"].startswith("Exact final opening") for p in payloads))
 
 
 if __name__ == "__main__":

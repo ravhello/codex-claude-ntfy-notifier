@@ -1,6 +1,7 @@
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
   [string]$OpenCodeConfigDir = '',
+  [ValidatePattern('^[0-9A-Fa-f]{64}$')][string]$ExpectedPreviousPluginSha256,
   [switch]$Uninstall
 )
 
@@ -40,7 +41,7 @@ function Resolve-LocalPluginPath {
 }
 
 function Read-PluginSnapshot {
-  param([string]$Path, [switch]$AllowMissing)
+  param([string]$Path, [switch]$AllowMissing, [switch]$IncludeAcl)
   [void](Resolve-LocalPluginPath $Path -AllowMissing:$AllowMissing)
   try { $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read) }
   catch [IO.FileNotFoundException] { if ($AllowMissing) { return $null }; throw }
@@ -54,7 +55,8 @@ function Read-PluginSnapshot {
       if ($count -le 0) { throw 'The OpenCode plugin changed while being read.' }
       $index += $count
     }
-    return [pscustomobject]@{ bytes = $bytes; digest = Get-PluginDigest $bytes }
+    $acl = if ($IncludeAcl) { Get-PluginAcl $Path } else { $null }
+    return [pscustomobject]@{ bytes = $bytes; digest = Get-PluginDigest $bytes; acl = $acl }
   } finally { $stream.Dispose() }
 }
 
@@ -65,8 +67,168 @@ function Get-PluginDigest {
   finally { $sha.Dispose() }
 }
 
+function Get-PluginAclSections {
+  return [Security.AccessControl.AccessControlSections]::Access -bor
+    [Security.AccessControl.AccessControlSections]::Owner -bor [Security.AccessControl.AccessControlSections]::Group
+}
+
+function Get-PluginAcl {
+  param([string]$Path)
+  $sections = Get-PluginAclSections
+  if ($PSVersionTable.PSEdition -eq 'Core') {
+    return [IO.FileSystemAclExtensions]::GetAccessControl([IO.FileInfo]::new($Path), $sections)
+  }
+  return [IO.File]::GetAccessControl($Path, $sections)
+}
+
+function Get-PluginAclIdentity {
+  param([Security.AccessControl.FileSecurity]$Acl)
+  return [Convert]::ToBase64String($Acl.GetSecurityDescriptorBinaryForm())
+}
+
+function Set-PluginStageAcl {
+  param([string]$Path, [Security.AccessControl.FileSecurity]$Acl)
+  if ((Get-PluginAclIdentity (Get-PluginAcl $Path)) -ceq (Get-PluginAclIdentity $Acl)) { return }
+  $descriptor = $Acl.GetSecurityDescriptorBinaryForm()
+  if (-not $Acl.AreAccessRulesProtected) {
+    # The stage is a sibling and inherits from the same directory. Reapply
+    # only explicit rules; copying inherited ACEs as explicit could widen it.
+    $raw = [Security.AccessControl.RawSecurityDescriptor]::new($descriptor, 0)
+    if ($null -eq $raw.DiscretionaryAcl) { throw 'Refusing to copy an unrestricted plugin ACL.' }
+    for ($i = $raw.DiscretionaryAcl.Count - 1; $i -ge 0; $i--) {
+      if ($raw.DiscretionaryAcl[$i].AceFlags -band [Security.AccessControl.AceFlags]::Inherited) {
+        $raw.DiscretionaryAcl.RemoveAce($i)
+      }
+    }
+    $descriptor = [byte[]]::new($raw.BinaryLength)
+    $raw.GetBinaryForm($descriptor, 0)
+  }
+  $copy = [Security.AccessControl.FileSecurity]::new()
+  $copy.SetSecurityDescriptorBinaryForm($descriptor, (Get-PluginAclSections))
+  if ($PSVersionTable.PSEdition -eq 'Core') {
+    [IO.FileSystemAclExtensions]::SetAccessControl([IO.FileInfo]::new($Path), $copy)
+  } else {
+    [IO.File]::SetAccessControl($Path, $copy)
+  }
+}
+
+function Test-PluginSnapshot {
+  param([object]$Expected, [object]$Actual)
+  return ($null -ne $Actual -and $Expected.digest -ceq $Actual.digest -and
+    (Get-PluginAclIdentity $Expected.acl) -ceq (Get-PluginAclIdentity $Actual.acl))
+}
+
+function Write-PluginStage {
+  param([string]$Path, [object]$Snapshot)
+  $owned = $false
+  $verified = $false
+  try {
+    [void](Resolve-LocalPluginPath $Path -AllowMissing)
+    $stream = [IO.File]::Open($Path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    $owned = $true
+    $stream.Dispose()
+    Set-PluginStageAcl -Path $Path -Acl $Snapshot.acl
+    if ((Get-PluginAclIdentity (Get-PluginAcl $Path)) -cne (Get-PluginAclIdentity $Snapshot.acl)) {
+      throw 'Could not preserve the existing OpenCode plugin ACL on the staging file.'
+    }
+    $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try { $stream.Write($Snapshot.bytes, 0, $Snapshot.bytes.Length); $stream.Flush($true) }
+    finally { $stream.Dispose() }
+    if (-not (Test-PluginSnapshot $Snapshot (Read-PluginSnapshot $Path -IncludeAcl))) {
+      throw 'Could not verify the staged OpenCode plugin bytes and ACL.'
+    }
+    $verified = $true
+  } finally { if ($owned -and -not $verified) { [IO.File]::Delete($Path) } }
+}
+
+function Initialize-PluginRename {
+  if ($null -ne ([Management.Automation.PSTypeName]'CodexNtfy.OpenCodePluginRename').Type) { return }
+  Add-Type -TypeDefinition @'
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+namespace CodexNtfy {
+    public static class OpenCodePluginRename {
+        [DllImport("kernel32.dll", EntryPoint = "MoveFileExW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool MoveFileEx(string from, string to, int flags);
+
+        public static void Replace(string from, string to) {
+            // ReplaceExisting | WriteThrough. No cross-volume copy fallback.
+            if (!MoveFileEx(from, to, 0x1 | 0x8))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+    }
+}
+'@
+}
+
+function Move-PluginStageAtomically {
+  param([string]$Path, [string]$Target)
+  [void](Resolve-LocalPluginPath $Path)
+  [void](Resolve-LocalPluginPath $Target -AllowMissing)
+  if ([IO.Path]::GetDirectoryName($Path) -ine [IO.Path]::GetDirectoryName($Target)) {
+    throw 'The OpenCode plugin stage must share the destination directory.'
+  }
+  # MoveFileEx preserves the already-verified descriptor instead of merging
+  # it with the destination DACL as ReplaceFile can do on Windows.
+  [CodexNtfy.OpenCodePluginRename]::Replace($Path, $Target)
+}
+
+function Update-VerifiedPlugin {
+  param([string]$Target, [object]$Source, [string]$ExpectedDigest)
+  $previous = Read-PluginSnapshot $Target -IncludeAcl
+  if ($previous.digest -ine $ExpectedDigest) { throw 'The existing OpenCode plugin did not match the authorized prior SHA-256.' }
+  Initialize-PluginRename
+  $next = [pscustomobject]@{ bytes = $Source.bytes; digest = $Source.digest; acl = $previous.acl }
+  $directory = [IO.Path]::GetDirectoryName($Target)
+  $prefix = Join-Path $directory ('.codex-ntfy-' + [Guid]::NewGuid().ToString('N'))
+  $stage = $prefix + '.tmp'
+  $backup = $prefix + '.bak'
+  $restore = $prefix + '.restore'
+  $ownStage = $false; $ownBackup = $false; $ownRestore = $false
+  $published = $false; $committed = $false; $restored = $false
+  try {
+    Write-PluginStage $stage $next
+    $ownStage = $true
+    Write-PluginStage $backup $previous
+    $ownBackup = $true
+    if (-not (Test-PluginSnapshot $previous (Read-PluginSnapshot $Target -IncludeAcl))) {
+      throw 'The OpenCode plugin changed before the update; nothing was overwritten.'
+    }
+    Move-PluginStageAtomically $stage $Target
+    $published = $true
+    if (-not (Test-PluginSnapshot $next (Read-PluginSnapshot $Target -IncludeAcl))) {
+      throw 'The updated OpenCode plugin bytes or ACL could not be verified.'
+    }
+    $committed = $true
+  } finally {
+    try {
+      if ($published -and -not $committed) {
+        $after = Read-PluginSnapshot $Target -IncludeAcl -AllowMissing
+        if ($null -ne $after -and $after.digest -ceq $next.digest -and
+            (Test-PluginSnapshot $previous (Read-PluginSnapshot $backup -IncludeAcl))) {
+          Write-PluginStage $restore $previous
+          $ownRestore = $true
+          if (Test-PluginSnapshot $after (Read-PluginSnapshot $Target -IncludeAcl -AllowMissing)) {
+            Move-PluginStageAtomically $restore $Target
+            $restored = Test-PluginSnapshot $previous (Read-PluginSnapshot $Target -IncludeAcl)
+          }
+        }
+      }
+    } finally {
+      if ($ownStage) { [IO.File]::Delete($stage) }
+      if ($ownRestore) { [IO.File]::Delete($restore) }
+      if ($ownBackup -and ($committed -or $restored -or -not $published)) { [IO.File]::Delete($backup) }
+      elseif ($ownBackup) { Write-Warning "The verified previous OpenCode plugin was preserved at $backup." }
+    }
+  }
+}
+
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
   throw 'This installer is for the Windows notifier and OpenCode 2.x.'
+}
+if ($Uninstall -and $PSBoundParameters.ContainsKey('ExpectedPreviousPluginSha256')) {
+  throw 'ExpectedPreviousPluginSha256 authorizes an update only, not an uninstall.'
 }
 $profilePath = $env:USERPROFILE
 if ([string]::IsNullOrWhiteSpace($OpenCodeConfigDir)) {
@@ -78,7 +240,9 @@ $configPath = Resolve-LocalPluginPath $OpenCodeConfigDir -Directory -AllowMissin
 $pluginsPath = Resolve-LocalPluginPath (Join-Path $configPath 'plugins') -Directory -AllowMissing
 $target = Resolve-LocalPluginPath (Join-Path $pluginsPath 'codex-ntfy-notifier.js') -AllowMissing
 $source = Read-PluginSnapshot (Join-Path $PSScriptRoot 'src\opencode-ntfy.js')
-$action = if ($Uninstall) { 'Remove the exact managed OpenCode notifier plugin' } else { 'Install the OpenCode notifier plugin' }
+$action = if ($Uninstall) { 'Remove the exact managed OpenCode notifier plugin' }
+  elseif ($ExpectedPreviousPluginSha256) { 'Install or update the OpenCode notifier plugin with the verified previous hash' }
+  else { 'Install the OpenCode notifier plugin' }
 if (-not $PSCmdlet.ShouldProcess($target, $action)) { return }
 
 # Keep the operation confined to this leaf. Never rewrite JSONC, and never
@@ -90,7 +254,8 @@ try {
   try { $locked = $mutex.WaitOne(5000) } catch [Threading.AbandonedMutexException] { $locked = $true }
   if (-not $locked) { throw 'Another OpenCode notifier install operation is still running.' }
   $current = Read-PluginSnapshot $target -AllowMissing
-  if ($null -ne $current -and $current.digest -cne $source.digest) {
+  $update = $null -ne $current -and $current.digest -cne $source.digest
+  if ($update -and ($Uninstall -or -not $ExpectedPreviousPluginSha256 -or $current.digest -ine $ExpectedPreviousPluginSha256)) {
     throw 'A different plugin occupies this path. Use the original release installer to remove its exact file, or review the file manually.'
   }
   if ($Uninstall) {
@@ -122,7 +287,9 @@ try {
       $ast.ParamBlock.Parameters.Name.VariablePath.UserPath -notcontains 'ReadStdin') {
     throw 'Install a version of the Windows notifier with OpenCode support first.'
   }
-  if ($null -eq $current) {
+  if ($update) {
+    Update-VerifiedPlugin -Target $target -Source $source -ExpectedDigest $ExpectedPreviousPluginSha256
+  } elseif ($null -eq $current) {
     [void][IO.Directory]::CreateDirectory($pluginsPath)
     [void](Resolve-LocalPluginPath $pluginsPath -Directory)
     $temporary = Join-Path $pluginsPath ('.codex-ntfy-' + [Guid]::NewGuid().ToString('N') + '.tmp')
